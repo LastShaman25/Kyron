@@ -2,13 +2,20 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { describeFailure, studioActivityUrl, summarizeStatusMessage } from "@/features/drafts/kyron-drafts/build-report";
+import {
+  describeFailure,
+  studioActivityUrl,
+  summarizeStatusMessage,
+  videoOnlyFailure,
+} from "@/features/drafts/kyron-drafts/build-report";
 import {
   draftGeneration,
   failuresChanged,
   parseBuildCheck,
+  readyForReview,
   stallLimitMinutes,
 } from "@/server/drafts/kyron-drafts/generation";
+import { containsGenerateFlag } from "@/server/kyron-mcp/qa-tools";
 import { failedParts } from "@/server/qa/kyron-lesson";
 import { productionStateFor } from "@/server/production/service";
 import type { DraftWorkspace, KyronBuildCheck } from "@/types/api";
@@ -66,6 +73,34 @@ describe("how a Kyron build is going", () => {
     expect(parseBuildCheck({ failed: "nope" })).toBeNull();
     expect(failuresChanged(null, check)).toBe(true);
     expect(failuresChanged(check, { ...check, checkedAt: at(25).toISOString() })).toBe(false);
+  });
+});
+
+describe("a build whose only failure is Kyron's own video render", () => {
+  const done = { ...check, collectionStatus: "done" };
+
+  it("goes on to QA and review when the template is complete", () => {
+    expect(readyForReview(done)).toBe(true);
+    expect(readyForReview({ ...done, failed: [] })).toBe(true);
+    expect(videoOnlyFailure(done)).toBe(true);
+  });
+
+  it("does not while Kyron is building, when scenes are missing, or with no activities", () => {
+    expect(readyForReview(check)).toBe(false);
+    expect(readyForReview({ ...done, failed: [{ ...done.failed[0], failedScenes: 2 }] })).toBe(false);
+    expect(readyForReview({ ...done, activityCount: 0, failed: [] })).toBe(false);
+    expect(videoOnlyFailure({ ...done, failed: [] })).toBe(false);
+    expect(videoOnlyFailure(null)).toBe(false);
+  });
+});
+
+describe("the render flag guard on QA's Kyron writes", () => {
+  it("finds generate_* flags anywhere in the arguments", () => {
+    expect(containsGenerateFlag({ id: 1, lecture_video: { generate_video: true } })).toBe(true);
+    expect(containsGenerateFlag({ lecture_video: { scenes: [{ id: 2, generate_scene_image: true }] } })).toBe(true);
+    expect(containsGenerateFlag({ id: 1, lecture_video: { scenes: [{ id: 2, scene_narration: "generate_video" }] } })).toBe(
+      false,
+    );
   });
 });
 

@@ -20,7 +20,7 @@ import { TemplateContent } from "@/features/template-review/components/template-
 import { buildModuleReport } from "@/features/template-review/report";
 import { courseSteps } from "@/features/template-review/steps";
 import { LENGTH_LEVEL_LABELS, levelForDuration, levelTargetsSummary } from "@/lib/length-targets";
-import type { DraftWorkspace, QaRunDetailResponse } from "@/types/api";
+import { type DraftWorkspace, type QaRunDetailResponse, VIDEO_FORMAT_LABELS } from "@/types/api";
 
 const WAIT_FOR_RUN_MS = 15_000;
 
@@ -209,6 +209,7 @@ function ReviewBody({
   return (
     <>
       <ApprovalCard detail={lesson} flaggedCount={report.flagged.length} onChanged={onApprovalChange} onRerun={onRerun} />
+      <VideoFormatNotice detail={lesson} onRerun={onRerun} />
       {lesson.snapshot ? (
         <>
           <ModuleReportCard previewUrl={previewUrl} report={report} />
@@ -225,6 +226,72 @@ function ReviewBody({
 
 // The run ended before it could read the template (for example Kyron was not
 // connected): say why and offer a fresh check.
+// The CPE or Stevens format, applied in Kyron before QA read the template:
+// say what is in the template under review, or why the format is missing.
+function VideoFormatNotice({
+  detail,
+  onRerun,
+}: {
+  detail: QaRunDetailResponse;
+  onRerun: (runId: string) => Promise<void>;
+}) {
+  const [working, setWorking] = useState(false);
+  const result = detail.run.videoFormat;
+
+  if (!result) {
+    return null;
+  }
+
+  const label = VIDEO_FORMAT_LABELS[result.format] ?? result.format;
+
+  if (result.status === "applied" || result.status === "already_applied") {
+    return (
+      <InlineNotice tone="info">
+        {label} video format: the template&apos;s page is the background of every scene, with an opening page before
+        the Introduction and a closing page after the Conclusion. They are drawn into the videos when you approve.
+      </InlineNotice>
+    );
+  }
+
+  // Skipped for a reason running QA again does not change (already rendered,
+  // or QA may not change this draft).
+  if (result.status === "skipped") {
+    return (
+      <InlineNotice tone="warning">
+        This check did not change the {label} video format. {result.message}
+      </InlineNotice>
+    );
+  }
+
+  return (
+    <InlineNotice tone="warning">
+      <span className="grid gap-2">
+        <span>
+          The {label} video format could not be fully applied: {result.message} Approving now renders the videos
+          without it.
+        </span>
+        {detail.run.renderApproval?.status !== "approved" ? (
+          <span>
+            <Button
+              disabled={working}
+              onClick={() => {
+                setWorking(true);
+                void onRerun(detail.run.id).finally(() => setWorking(false));
+              }}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : null}
+              Run QA again to apply it
+            </Button>
+          </span>
+        ) : null}
+      </span>
+    </InlineNotice>
+  );
+}
+
 function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun: (runId: string) => Promise<void> }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);

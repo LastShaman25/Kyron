@@ -60,6 +60,13 @@ export type KyronScene = {
   hasVideo: boolean;
   // Signed link to the rendered captions; used once, never stored.
   captionsUrl: string | null;
+  // The scene's setup: Kyron's layout, how the avatar shows, whether it has a
+  // picture (the signed link itself is never kept), and whether Kyron failed
+  // to generate it.
+  layout: string | null;
+  avatarStyle: string | null;
+  hasImage: boolean;
+  generationFailed: boolean;
 };
 
 export type KyronActivity = {
@@ -364,6 +371,209 @@ export function failedParts(record: Record<string, unknown> | null): { parts: st
   return { parts, failedScenes };
 }
 
+// The scenes the video format adds, told apart by their titles.
+export const FORMAT_OPENING_TITLE = "Course opening page";
+export const FORMAT_CLOSING_TITLE = "Course closing page";
+
+export function isFormatScene(title: string | null): boolean {
+  return title === FORMAT_OPENING_TITLE || title === FORMAT_CLOSING_TITLE;
+}
+
+export type KyronFormatSetup = {
+  primaryColor: string;
+  textColor: string;
+  // 1920x1080 PNGs: every scene's background, and the two full-frame pages.
+  background: Buffer;
+  opening: Buffer;
+  closing: Buffer;
+  openingNarration: string;
+  closingNarration: string;
+};
+
+// Applies a video format to a generated lesson, before QA and the person's
+// review: the template's page as the background of every scene (the lesson's
+// custom-background theme; Kyron's own logo off, since the page carries one),
+// an opening page before the Introduction and a closing page after the
+// Conclusion. Nothing is rendered: no render flags are sent, and the approved
+// render at the end draws the videos. Safe to repeat: what is there is kept.
+export async function applyKyronVideoFormat(
+  draftId: number,
+  setup: KyronFormatSetup,
+): Promise<"applied" | "already_applied"> {
+  return withKyronWriter(async ({ read, write }) => {
+    const { lessonId } = await readCollection(read, draftId);
+    const lesson = asRecord(await read("get_lesson", { id: lessonId }));
+    const { activities } = await listActivities(read, lessonId);
+    const records = await Promise.all(
+      [firstOfType(activities, "introduction"), lastClosingActivity(activities)].map(async (activity) =>
+        activity ? asRecord(await read("get_lesson_activity", { id: activity.id })) : null,
+      ),
+    );
+    const [opening, closing] = records;
+    const hasOpening = sceneTitles(opening).includes(FORMAT_OPENING_TITLE);
+    const hasClosing = sceneTitles(closing).includes(FORMAT_CLOSING_TITLE);
+    const themed = readText(lesson?.slide_template) === "custom_background";
+
+    if (themed && hasOpening && (hasClosing || !closing)) {
+      return "already_applied";
+    }
+
+    // Each write is decided from a record read after its lock version, so an
+    // edit made in between (another apply, a person in Kyron Studio) makes
+    // Kyron refuse the write instead of adding a page twice.
+    const lockVersion = async () => parseLockVersion(await read("get_lesson_lock_version", { id: lessonId }));
+    const readActivity = async (id: number | null) => (id ? asRecord(await read("get_lesson_activity", { id })) : null);
+    const upload = async (bytes: Buffer, filename: string) => uploadToKyron(write, bytes, filename);
+
+    if (!themed) {
+      const imageSignedId = await upload(setup.background, "video-background.png");
+      const lock = await lockVersion();
+
+      if (readText(asRecord(await read("get_lesson", { id: lessonId }))?.slide_template) !== "custom_background") {
+        await write("update_lesson", {
+          id: lessonId,
+          slide_template: "custom_background",
+          image_signed_id: imageSignedId,
+          primary_color: setup.primaryColor,
+          slide_text_color: setup.textColor,
+          should_scenes_show_logo: false,
+          lesson_lock_version: lock,
+        });
+      }
+    }
+
+    if (opening && !hasOpening) {
+      const imageSignedId = await upload(setup.opening, "opening-page.png");
+      const lock = await lockVersion();
+      const current = await readActivity(readId(opening.id));
+
+      if (current && !sceneTitles(current).includes(FORMAT_OPENING_TITLE)) {
+        const scenes = scenesOf(current);
+        const first = scenes.reduce((lowest, scene) => Math.min(lowest, scene.order), scenes[0]?.order ?? 0);
+
+        await write("update_lesson_activity", {
+          id: readId(current.id),
+          lesson_lock_version: lock,
+          lecture_video: {
+            scenes: [
+              // The existing scenes move one place down; the page goes first.
+              ...scenes.map((scene) => ({ id: scene.id, scene_order: scene.order + 1 })),
+              formatScene(FORMAT_OPENING_TITLE, first, imageSignedId, setup.openingNarration),
+            ],
+          },
+        });
+      }
+    }
+
+    if (closing && !hasClosing) {
+      const imageSignedId = await upload(setup.closing, "closing-page.png");
+      const lock = await lockVersion();
+      // Read again: if one activity takes both pages, it already moved down.
+      const current = await readActivity(readId(closing.id));
+
+      if (current && !sceneTitles(current).includes(FORMAT_CLOSING_TITLE)) {
+        const last = scenesOf(current).reduce((highest, scene) => Math.max(highest, scene.order), -1);
+
+        await write("update_lesson_activity", {
+          id: readId(current.id),
+          lesson_lock_version: lock,
+          lecture_video: {
+            scenes: [formatScene(FORMAT_CLOSING_TITLE, last + 1, imageSignedId, setup.closingNarration)],
+          },
+        });
+      }
+    }
+
+    return "applied";
+  });
+}
+
+// A full-frame page with the avatar hidden.
+function formatScene(title: string, order: number, imageSignedId: string, narration: string): Record<string, unknown> {
+  return {
+    scene_order: order,
+    scene_title: title,
+    scene_layout: "full_bleed_image",
+    scene_image_signed_id: imageSignedId,
+    scene_image_fit: "cover",
+    avatar_style: "invisible",
+    scene_narration: narration,
+  };
+}
+
+function firstOfType(activities: ListedActivity[], type: string): ListedActivity | null {
+  return activities.find((activity) => activity.type === type) ?? null;
+}
+
+// The course's last Conclusion (the last topic's), or else its last
+// lecture-style activity.
+function lastClosingActivity(activities: ListedActivity[]): ListedActivity | null {
+  const fromEnd = [...activities].reverse();
+
+  return (
+    fromEnd.find((activity) => activity.type === "conclusion") ??
+    fromEnd.find((activity) => Boolean(activity.type) && INSTRUCTION_TYPES.has(activity.type ?? "")) ??
+    null
+  );
+}
+
+function scenesOf(record: Record<string, unknown> | null): Array<{ id: number; order: number; title: string | null }> {
+  const part = asRecord(record?.lecture_video);
+
+  return (Array.isArray(part?.scenes) ? part.scenes : []).flatMap((item) => {
+    const scene = asRecord(item);
+    const id = readId(scene?.id);
+
+    return scene && id
+      ? [{ id, order: typeof scene.scene_order === "number" ? scene.scene_order : 0, title: readText(scene.scene_title) }]
+      : [];
+  });
+}
+
+function sceneTitles(record: Record<string, unknown> | null): Array<string | null> {
+  return scenesOf(record).map((scene) => scene.title);
+}
+
+const UPLOAD_TIMEOUT_MS = 30_000;
+
+// Kyron takes files as signed IDs: ask for an upload target, then PUT the
+// bytes to it with exactly the headers Kyron gave.
+async function uploadToKyron(
+  write: (name: string, args: Record<string, unknown>) => Promise<unknown>,
+  bytes: Buffer,
+  filename: string,
+): Promise<string> {
+  const target = asRecord(
+    await write("create_direct_upload", {
+      filename,
+      byte_size: bytes.byteLength,
+      checksum: createHash("md5").update(bytes).digest("base64"),
+      content_type: "image/png",
+    }),
+  );
+  const signedId = readText(target?.signed_id);
+  const directUpload = asRecord(target?.direct_upload);
+  const url = readText(directUpload?.url);
+  const headers = asRecord(directUpload?.headers) ?? {};
+
+  if (!signedId || !url || !url.startsWith("https://")) {
+    throw invalid("upload target is missing");
+  }
+
+  const response = await fetch(url, {
+    method: "PUT",
+    headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, String(value)])),
+    body: new Uint8Array(bytes),
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    throw new KyronMcpError("KYRON_INVALID_RESPONSE", `Kyron did not accept the ${filename} upload (HTTP ${response.status}).`);
+  }
+
+  return signedId;
+}
+
 // inProgress is false when the render only waits on videos that still show
 // an earlier render's error: that alone does not show this render running.
 type RenderResult =
@@ -565,7 +775,8 @@ export async function readKyronCaptions(draftId: number): Promise<string> {
     const lines: string[] = [];
 
     for (const scene of activity.scenes) {
-      if (scene.captionsUrl) {
+      // The format's opening and closing pages are not part of the script.
+      if (scene.captionsUrl && !isFormatScene(scene.title)) {
         lines.push(await fetchCaptions(scene.captionsUrl));
       }
     }
@@ -658,7 +869,10 @@ export function mapKyronLesson({
   };
 }
 
-export function mapKyronActivity(activity: KyronActivity): QaActivity {
+export function mapKyronActivity(kyronActivity: KyronActivity): QaActivity {
+  // The format's opening and closing pages are the app's own scenes: QA
+  // checks Kyron's content around them, not them.
+  const activity = { ...kyronActivity, scenes: kyronActivity.scenes.filter((scene) => !isFormatScene(scene.title)) };
   const question = questionFor(activity);
   const scenes: QaScene[] = activity.scenes.map((scene) => ({
     id: scene.id,
@@ -667,6 +881,10 @@ export function mapKyronActivity(activity: KyronActivity): QaActivity {
     onScreenText: limit(scene.text),
     narration: limit(scene.narration),
     hasVideo: scene.hasVideo,
+    layout: scene.layout,
+    avatarStyle: scene.avatarStyle,
+    hasImage: scene.hasImage,
+    generationFailed: scene.generationFailed,
   }));
   const sceneNarration = activity.scenes.map((scene) => scene.narration).filter(Boolean).join("\n\n");
   const onScreen = activity.scenes
@@ -841,7 +1059,7 @@ function parseSections(value: unknown): KyronSection[] {
   });
 }
 
-type ListedActivity = { id: number; name: string; status: string | null; sectionId?: number };
+type ListedActivity = { id: number; name: string; status: string | null; type?: string | null; sectionId?: number };
 
 // The lesson's topics in order and their activities as listed (id, name and
 // status, without content), one call per topic.
@@ -878,7 +1096,9 @@ function parseActivityList(value: unknown): ListedActivity[] {
     const record = asRecord(item);
     const id = readId(record?.id);
 
-    return id ? [{ id, name: readText(record?.name) ?? "", status: readText(record?.status) }] : [];
+    return id
+      ? [{ id, name: readText(record?.name) ?? "", status: readText(record?.status), type: readText(record?.activity_type) }]
+      : [];
   });
 }
 
@@ -951,6 +1171,11 @@ function parseScenes(part: string, value: unknown): KyronScene[] {
           rawNarration,
           hasVideo: Boolean(readText(scene.scene_video_url)),
           captionsUrl: readText(scene.scene_captions_vtt_url),
+          layout: readText(scene.scene_layout),
+          avatarStyle: readText(scene.avatar_style),
+          hasImage: Boolean(readText(scene.scene_image_url)),
+          generationFailed:
+            isFailedStatus(readText(scene.scene_generation_status)) || isFailedStatus(readText(scene.scene_preview_status)),
         },
       }];
     })

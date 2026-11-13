@@ -180,11 +180,20 @@ export function mergeEvaluation(
           : finding.proposalAttempted
             ? finding.proposedPatch
             : (hint ?? finding.proposedPatch),
-        proposalAttempted: textChanged ? false : finding.proposalAttempted,
+        // A problem only a person can fix (escalationReason) never goes to the
+        // fix agent, also when it was reported as minor before.
+        status: draft.escalationReason && finding.status === "open" ? ("escalated" as const) : finding.status,
+        proposalAttempted: draft.escalationReason ? true : textChanged ? false : finding.proposalAttempted,
       };
     }
 
-    return UNRESOLVED_STATUSES.has(finding.status) ? { ...finding, status: "fixed" as const } : finding;
+    // No longer reported: fixed. That includes a problem escalated for a person
+    // to fix in Kyron (a scene's setup) that nobody decided on yet.
+    const resolvable =
+      UNRESOLVED_STATUSES.has(finding.status) ||
+      (finding.status === "escalated" && finding.decision === null && finding.criterionId === "structure.scene-setup");
+
+    return resolvable ? { ...finding, status: "fixed" as const } : finding;
   });
 
   return {
@@ -196,11 +205,11 @@ export function mergeEvaluation(
         ...draft,
         id: randomUUID(),
         snapshotId,
-        status: "open" as const,
+        status: draft.escalationReason ? ("escalated" as const) : ("open" as const),
         proposedPatch: draft.proposedPatch ?? null,
-        proposalAttempted: false,
+        proposalAttempted: Boolean(draft.escalationReason),
         repairAttempts: 0,
-        escalationReason: null,
+        escalationReason: draft.escalationReason ?? null,
         decision: null,
         createdAt: now,
       })),
@@ -335,6 +344,16 @@ export function stageForStep(step: QaStep): QaRunStage {
   }
 }
 
+function rubricNumber(version: string | undefined): number {
+  const number = Number(/^v(\d+)$/.exec(version ?? "")?.[1]);
+
+  return Number.isFinite(number) ? number : 0;
+}
+
+function addedAfter(criterion: QaRubricPack["criteria"][number], runVersion: string): boolean {
+  return Boolean(criterion.addedIn) && rubricNumber(runVersion) < rubricNumber(criterion.addedIn);
+}
+
 function incompleteCriteria(run: StoredQaRun, rubric: QaRubricPack): string[] {
   return rubric.criteria
     .filter(
@@ -342,7 +361,9 @@ function incompleteCriteria(run: StoredQaRun, rubric: QaRubricPack): string[] {
         criterion.target === run.target &&
         criterion.required &&
         criterion.evaluator !== "human" &&
-        criterion.evaluator !== "media",
+        criterion.evaluator !== "media" &&
+        // A run checked under an earlier rubric is not held to a later rule.
+        !addedAfter(criterion, run.rubricVersion),
     )
     .filter((criterion) => {
       const checks = run.checks.filter((check) => check.criterionId === criterion.id);

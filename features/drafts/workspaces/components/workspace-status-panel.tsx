@@ -13,7 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { summarizeStatusMessage } from "@/features/drafts/kyron-drafts/build-report";
+import { summarizeStatusMessage, videoOnlyFailure } from "@/features/drafts/kyron-drafts/build-report";
 import { GENERATING_HINT, generatingElapsedLabel } from "@/features/drafts/kyron-drafts/elapsed";
 import type { DraftPollingState } from "@/features/drafts/kyron-drafts/types";
 import { DraftStatusBadge } from "@/features/drafts/shared/components/draft-status-badge";
@@ -194,7 +194,10 @@ function SubmittedDraftStatus({
       <CardContent className="grid gap-5 px-5 py-5">
         <div className="grid gap-2">
           <h2 className="text-lg font-bold">
-            {(pollingState.phase === "generating" ? buildHeading(draft) : null) ?? statusHeading(pollingState.phase)}
+            {(pollingState.phase === "generating" ? buildHeading(draft) : null) ??
+              (pollingState.phase === "generation_error" && videoOnlyFailure(draft?.generation?.check ?? null)
+                ? "Template built; Kyron's videos failed"
+                : statusHeading(pollingState.phase))}
           </h2>
           <p className="max-h-40 overflow-y-auto text-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
             {summarizeStatusMessage(statusMessage(pollingState, workspace))}
@@ -203,7 +206,7 @@ function SubmittedDraftStatus({
             <GeneratingProgress checkedAt={pollingState.lastCheckedAt} startedAt={draft.createdAt} />
           ) : null}
           {draft && pollingState.phase !== "unavailable" && pollingState.phase !== "request_error" ? (
-            <KyronBuildReport draft={draft} />
+            <KyronBuildReport draft={draft} onReviewStarted={onCheckNow} workspaceId={workspace.id} />
           ) : null}
         </div>
 

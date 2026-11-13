@@ -34,6 +34,30 @@ export function TemplateContent({ detail, topics }: { detail: QaRunDetailRespons
   );
 }
 
+const LAYOUT_LABELS: Record<string, string> = {
+  intro: "Title",
+  image_info: "Picture and text",
+  full_bleed_image: "Full picture",
+  big_point__question: "Big point",
+  text_info: "Text",
+};
+
+// How Kyron set the scene up: its layout, the avatar, and the picture.
+function sceneSetup(scene: NonNullable<QaActivity["scenes"]>[number]): string | null {
+  if (scene.layout === undefined) {
+    return null;
+  }
+
+  return [
+    `Layout: ${scene.layout ? (LAYOUT_LABELS[scene.layout] ?? scene.layout.replace(/_+/g, " ")) : "none"}`,
+    scene.avatarStyle ? `Avatar: ${scene.avatarStyle === "invisible" ? "hidden" : scene.avatarStyle}` : null,
+    `Picture: ${scene.hasImage ? "yes" : "no"}`,
+    scene.generationFailed ? "Kyron could not generate this scene" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function AssetBlock({ activity, kindLabel }: { activity: QaActivity; kindLabel: string }) {
   const scenes = activity.scenes ?? [];
 
@@ -51,6 +75,7 @@ function AssetBlock({ activity, kindLabel }: { activity: QaActivity; kindLabel: 
                 Scene {index + 1}
                 {scene.title ? ` · ${scene.title}` : ""}
               </p>
+              {sceneSetup(scene) ? <p className="text-xs text-muted-foreground">{sceneSetup(scene)}</p> : null}
               {scene.onScreenText ? (
                 <p className="whitespace-pre-wrap">
                   <span className="text-xs font-medium text-muted-foreground">On screen: </span>

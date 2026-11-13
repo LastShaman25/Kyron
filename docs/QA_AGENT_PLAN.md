@@ -195,11 +195,19 @@ README). The app is the only caller; models never get tools.
   map to open questions (question and model answer) with their misconceptions
   as tutor guidance. Vocabulary is checked as a "Vocabulary" activity.
 - **Write**: only `update_lesson_activity`, `update_lesson`,
-  `update_lesson_section`, `update_vocabulary_item` and (for video)
+  `update_lesson_section`, `update_vocabulary_item`, `create_direct_upload` and
+  (for video, after the person's approval, as the last step)
   `regenerate_all_lesson_videos`. Every edit carries the lesson's
   `lock_version`; a refusal becomes a conflict and escalates. Scene narration
   keeps the lecture script in step. Never sent: scene or vocabulary deletion,
-  `generate_scenes`, theme or avatar changes, publishing.
+  any `generate_*` flag (refused by the writer), avatar changes, publishing.
+- **Video format** (CPE or Stevens, chosen per draft): before QA reads a
+  generated template, the app uploads the format's pages and sets the lesson's
+  `custom_background` theme with the template page as the background of every
+  scene (`image_signed_id`; Kyron's own logo off), then adds an opening page
+  before the Introduction and a closing page after the Conclusion
+  (`full_bleed_image` scenes with the avatar hidden). QA skips those two
+  scenes. It is not applied once videos were rendered.
 - **Protected**: answer keys and lesson settings (`lesson.title`, `audience`,
   `objective`) are marked as high-impact on each change and applied
   automatically like other fixes (since Nov 4, 2026).

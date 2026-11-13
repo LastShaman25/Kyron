@@ -119,7 +119,12 @@ vi.mock("@/server/qa/evaluators", async (importOriginal) => {
       structural: (input: EvaluationInput) =>
         mocks.realStructural
           ? original.SCRIPT_EVALUATORS.structural(input)
-          : passing("structural", ["structure.required-fields", "structure.no-placeholders", "structure.question-integrity"])(input),
+          : passing("structural", [
+              "structure.required-fields",
+              "structure.no-placeholders",
+              "structure.question-integrity",
+              "structure.scene-setup",
+            ])(input),
       length: original.SCRIPT_EVALUATORS.length,
       assessment: passing("assessment", ["assessment.key-correct", "assessment.single-best-answer"]),
       fidelity: fakeFidelity,

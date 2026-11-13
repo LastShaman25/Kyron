@@ -41,6 +41,19 @@ export function studioActivityUrl(editorUrl: string, sectionId: number | null, a
   }
 }
 
+// Kyron generated the whole template and only its own video render failed:
+// the template goes on to QA and the person's review (mirrors the server's
+// readyForReview).
+export function videoOnlyFailure(check: KyronBuildCheck | null): boolean {
+  return Boolean(
+    check &&
+      check.collectionStatus === "done" &&
+      check.activityCount > 0 &&
+      check.failed.length > 0 &&
+      check.failed.every((failed) => failed.failedScenes === 0),
+  );
+}
+
 // What failed in one activity, in words.
 export function describeFailure(failed: KyronBuildCheck["failed"][number]): string {
   const parts = [...new Set(failed.parts.map((part) => PART_LABELS[part] ?? part.replace(/_/g, " ")))];

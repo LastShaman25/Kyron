@@ -251,7 +251,7 @@ export async function claimNextBuildCheck({
   afterMinutes: number;
   recheckMinutes: number;
   withinDays: number;
-}): Promise<{ id: number; previous: unknown } | null> {
+}): Promise<{ id: number; status: string; previous: unknown } | null> {
   const rows = (await getDatabase()`
     WITH due AS (
       SELECT kyron_draft_id, kyron_problems AS previous
@@ -290,11 +290,11 @@ export async function claimNextBuildCheck({
     SET kyron_problems_checked_at = NOW()
     FROM due
     WHERE drafts.kyron_draft_id = due.kyron_draft_id
-    RETURNING drafts.kyron_draft_id, due.previous
-  `) as Array<{ kyron_draft_id: string | number; previous: unknown }>;
+    RETURNING drafts.kyron_draft_id, drafts.status, due.previous
+  `) as Array<{ kyron_draft_id: string | number; status: string; previous: unknown }>;
   const row = rows[0];
 
-  return row ? { id: Number(row.kyron_draft_id), previous: row.previous } : null;
+  return row ? { id: Number(row.kyron_draft_id), status: String(row.status), previous: row.previous } : null;
 }
 
 export async function saveBuildCheck(draftId: number, check: unknown): Promise<void> {

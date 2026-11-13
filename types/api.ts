@@ -727,6 +727,11 @@ export type QaScene = {
   onScreenText: string | null;
   narration: string | null;
   hasVideo: boolean;
+  // The scene's setup in Kyron; absent in snapshots taken before it was read.
+  layout?: string | null;
+  avatarStyle?: string | null;
+  hasImage?: boolean;
+  generationFailed?: boolean;
 };
 
 export type QaVocabularyTerm = {
@@ -980,6 +985,16 @@ export type QaRun = {
   renderApproval?: QaRenderApproval | null;
   // Measured lengths per asset and per topic, from the length check.
   lengths?: QaLengthReport | null;
+  // The CPE or Stevens video format, applied in Kyron before this check read
+  // the template; null for runs that do not read a generated Kyron lesson.
+  videoFormat?: QaVideoFormatResult | null;
+};
+
+export type QaVideoFormatResult = {
+  format: VideoFormat;
+  status: "applied" | "already_applied" | "skipped" | "failed";
+  message: string | null;
+  at: string;
 };
 
 export type QaRenderApproval = {
@@ -1127,6 +1142,8 @@ export type QaAuditRequest = {
 
 export type QaRubricCriterion = {
   id: string;
+  // The rubric version that added the rule; runs from before it are not held to it.
+  addedIn?: string;
   target: QaRunTarget;
   title: string;
   dimension:

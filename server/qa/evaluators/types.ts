@@ -32,6 +32,9 @@ export type FindingDraft = Pick<
   | "retest"
 > & {
   proposedPatch?: QaFinding["proposedPatch"];
+  // Set when no QA fix can address the finding (for example a scene with no
+  // picture): it goes straight to a person, with this reason.
+  escalationReason?: string;
 };
 
 export type EvaluationInput = {

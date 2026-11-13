@@ -85,6 +85,17 @@ export function parseBuildCheck(value: unknown): KyronBuildCheck | null {
   };
 }
 
+// Kyron generated the whole template and only its own video render failed (or
+// its REST status is stuck): the content can go on to QA and the person's
+// review. Missing scenes mean the template itself is incomplete.
+export function readyForReview(check: KyronBuildCheck): boolean {
+  return (
+    check.collectionStatus === "done" &&
+    check.activityCount > 0 &&
+    check.failed.every((failed) => failed.failedScenes === 0)
+  );
+}
+
 // Whether a new check names other failed activities than the last one.
 export function failuresChanged(previous: KyronBuildCheck | null, next: KyronBuildCheck): boolean {
   const ids = (check: KyronBuildCheck | null) =>

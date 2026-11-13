@@ -36,7 +36,7 @@ import {
   revokeToken,
   tokenNeedsRefresh,
 } from "./oauth";
-import { QA_RENDER_TOOL, QA_WRITE_TOOLS } from "./qa-tools";
+import { containsGenerateFlag, QA_RENDER_TOOL, QA_WRITE_TOOLS } from "./qa-tools";
 import {
   deleteKyronConnection,
   readKyronConnection,
@@ -270,7 +270,9 @@ export async function withKyronReader<T>(
 }
 
 // Read-only tools plus the few update tools QA fixes use. Deleting,
-// publishing, generating and settings changes are never allowed.
+// publishing, generating and settings changes are never allowed, and update
+// arguments never carry "generate_*" (render) flags: rendering happens only
+// through the approved render (QA_RENDER_TOOL), as the last step.
 export async function withKyronWriter<T>(run: (session: KyronToolSession) => Promise<T>): Promise<T> {
   return withKyronSession(true, "qa.read", run);
 }
@@ -308,6 +310,13 @@ async function withKyronSession<T>(
           throw new KyronMcpError(
             "KYRON_MCP_TOOL_NOT_ALLOWED",
             `QA does not call the Kyron tool "${name}" (${purpose === "qa.write" ? "not an allowed update" : "not read-only"}).`,
+          );
+        }
+
+        if (purpose === "qa.write" && containsGenerateFlag(args)) {
+          throw new KyronMcpError(
+            "KYRON_MCP_TOOL_NOT_ALLOWED",
+            `"${name}" was called with a render flag; videos render only through the approved render.`,
           );
         }
 

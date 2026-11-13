@@ -10,6 +10,7 @@ import { paginationMeta, type PageRequest } from "@/server/http/pagination";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { logEvent } from "@/server/logging/writer";
 import { ensureProductionJob } from "@/server/production/service";
+import { applyVideoFormatForLesson, describeFormatResult } from "@/server/video-formats/apply";
 import type {
   DraftWorkspace,
   QaAuditRequest,
@@ -35,6 +36,7 @@ import { resolveContentSource } from "./content-sources";
 import { recordDefect } from "./defects";
 import { processNextStep, renderBudgetProblem, startQaRun } from "./pipeline";
 import {
+  claimRun,
   findLessonByWorkspace,
   getContentVersion,
   getLatestWorkspaceRun,
@@ -45,6 +47,7 @@ import {
   listContentVersions,
   listLessons,
   listRuns,
+  releaseRun,
   saveLesson,
   saveMediaFile,
   saveSnapshot,
@@ -214,23 +217,46 @@ export async function queueQaForCompletedDraft(draft: { id: number }): Promise<v
 
   await ensureProductionJob({ ownerId: owner.ownerId, title: workspace.name, workspaceId: workspace.id });
 
-  const existing = await getLatestWorkspaceRun(workspace.id, "lesson");
-
-  if (existing) {
+  // Only a check that read the template from Kyron counts; a pasted (manual)
+  // lesson check does not stand in for it.
+  if (await hasKyronLessonRun(workspace.id)) {
     return;
   }
 
   const lesson = await ensureWorkspaceLesson(workspace);
-  const run = await startQaRun({
-    createdBy: "Course launcher",
-    lesson,
-    snapshot: null,
-    source: "kyron_mcp",
-    target: "lesson",
-  });
+  const run = await startKyronLessonRun(lesson, "Course launcher");
 
   // Reading the lesson is quick; it reports right away if Kyron MCP is not ready.
   await processNextStep(run.id);
+}
+
+// A check of the template Kyron generated. The draft's video format is
+// applied first, so QA and the person review the template as it will look.
+// The run is created first, so a second caller finds it and starts no second
+// run; its lease keeps the QA driver from reading the template until the
+// format is in it.
+async function startKyronLessonRun(lesson: QaLesson, createdBy: string): Promise<StoredQaRun> {
+  const run = await startQaRun({ createdBy, lesson, snapshot: null, source: "kyron_mcp", target: "lesson" });
+  const claim = await claimRun(run.id);
+
+  if (!claim) {
+    return run;
+  }
+
+  const videoFormat = await applyVideoFormatForLesson(lesson);
+  const released = await releaseRun(run.id, claim.leaseToken, (current) => {
+    const next = { ...current, claimsWithoutRelease: 0 };
+
+    if (!videoFormat) {
+      return next;
+    }
+
+    const { level, message } = describeFormatResult(videoFormat);
+
+    return appendEvent({ ...next, videoFormat }, level, message);
+  });
+
+  return released ?? run;
 }
 
 // Until Kyron MCP is mapped, the generated lesson content can be pasted on the
@@ -428,6 +454,10 @@ export async function rerunRun(runId: string, user: CurrentUser): Promise<QaRunD
     return getRunDetail(latest.id, user);
   }
 
+  if (previous.source === "kyron_mcp" && previous.target === "lesson") {
+    return getRunDetail((await startKyronLessonRun(lesson, user.name)).id, user);
+  }
+
   const snapshot =
     previous.source === "manual" && previous.snapshotId ? await getSnapshot(previous.snapshotId) : null;
   const run = await startQaRun({
@@ -562,7 +592,11 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
   const current = hashPacket(await source.readLesson(lesson));
 
   if (!checked || checked.contentHash !== current) {
-    await startQaRun({ createdBy: user.name, lesson, snapshot: null, source: run.source, target: run.target });
+    if (run.source === "kyron_mcp" && run.target === "lesson") {
+      await startKyronLessonRun(lesson, user.name);
+    } else {
+      await startQaRun({ createdBy: user.name, lesson, snapshot: null, source: run.source, target: run.target });
+    }
 
     throw new QaConflictError(
       "The lesson changed in Kyron since QA checked it, so QA is checking it again. Review and approve it once that check finishes.",
@@ -801,6 +835,7 @@ export function toPublicRun(run: StoredQaRun): QaRun {
     completedAt: run.completedAt,
     renderApproval: run.renderApproval ?? null,
     lengths: run.lengths ?? null,
+    videoFormat: run.videoFormat ?? null,
   };
 }
 

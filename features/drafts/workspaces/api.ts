@@ -1,5 +1,6 @@
 import { parseJsonResponse } from "@/features/drafts/shared/api-response";
 import type {
+  Draft,
   DraftWorkspace,
   DraftWorkspaceListResponse,
   GenerateCourseSetupRequest,
@@ -208,4 +209,21 @@ export async function submitDraftWorkspace(
   });
 
   return parseJsonResponse<DraftWorkspace>(response);
+}
+
+// Goes on to QA and the template review for a build where Kyron generated the
+// content but its own video render failed. Free: nothing is rendered.
+export async function reviewKyronTemplate(id: string): Promise<Draft> {
+  const response = await fetch(`/api/draft-workspaces/${id}/review-template`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: "{}",
+    cache: "no-store",
+    credentials: "same-origin",
+  });
+
+  return parseJsonResponse<Draft>(response);
 }

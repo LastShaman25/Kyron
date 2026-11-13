@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   activityReads: [] as number[],
   // A read tool that fails, with this error.
   failRead: null as { name: string; error: Error } | null,
+  // Laid over the fixture lesson, and extra lecture scenes per activity.
+  lessonPatch: {} as Record<string, unknown>,
+  extraScenes: {} as Record<string, Array<Record<string, unknown>>>,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -64,15 +67,22 @@ vi.mock("@/server/kyron-mcp/service", async () => {
       case "get_lesson_collection":
         return fixture.collection;
       case "get_lesson":
-        return fixture.lesson;
+        return { ...(fixture.lesson as Record<string, unknown>), ...mocks.lessonPatch };
       case "list_lesson_sections":
         return fixture.sections;
       case "list_lesson_activities":
         return fixture.activityList
           .filter((item) => String(item.id) in fixture.activities)
           .map((item) => ({ ...item, ...(mocks.render[String(item.id)]?.status ? { status: mocks.render[String(item.id)].status } : {}) }));
-      case "get_lesson_activity":
-        return withRender(fixture.activities[String(args.id)]);
+      case "get_lesson_activity": {
+        const activity = withRender(fixture.activities[String(args.id)]);
+        const extra = mocks.extraScenes[String(args.id)];
+        const lecture = activity.lecture_video as Record<string, unknown> | undefined;
+
+        return extra && lecture
+          ? { ...activity, lecture_video: { ...lecture, scenes: [...(lecture.scenes as unknown[]), ...extra] } }
+          : activity;
+      }
       case "validate_lesson":
         return mocks.validation;
       case "list_vocabulary_items":
@@ -89,6 +99,15 @@ vi.mock("@/server/kyron-mcp/service", async () => {
     }
 
     mocks.writes.push({ name, args });
+
+    if (name === "create_direct_upload") {
+      const n = mocks.writes.filter((write) => write.name === "create_direct_upload").length;
+
+      return {
+        signed_id: `signed-${n}`,
+        direct_upload: { url: `https://uploads.example/${n}`, headers: { "Content-MD5": args.checksum } },
+      };
+    }
 
     return {};
   };
@@ -109,6 +128,9 @@ import {
   captionText,
   mapKyronLesson,
   parseActivity,
+  applyKyronVideoFormat,
+  FORMAT_CLOSING_TITLE,
+  FORMAT_OPENING_TITLE,
   readKyronBuildProblems,
   readKyronLessonData,
   readKyronRenderStatus,
@@ -131,6 +153,8 @@ beforeEach(() => {
   mocks.reads = [];
   mocks.activityReads = [];
   mocks.failRead = null;
+  mocks.lessonPatch = {};
+  mocks.extraScenes = {};
 });
 
 afterEach(() => {
@@ -631,6 +655,88 @@ describe("reading Kyron's render status", () => {
 
       expect(mocks.activityReads).toEqual(everyActivity);
     });
+  });
+});
+
+describe("applying a video format before QA and the review", () => {
+  const setup = {
+    primaryColor: "#A32638",
+    textColor: "#363D45",
+    background: Buffer.from("background"),
+    opening: Buffer.from("opening"),
+    closing: Buffer.from("closing"),
+    openingNarration: "Welcome to Overfitting.",
+    closingNarration: "Thank you for watching.",
+  };
+
+  it("puts the template page in the background of every scene and adds the two pages, rendering nothing", async () => {
+    const puts: Array<{ url: string; method: string }> = [];
+
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      puts.push({ url, method: String(init.method) });
+
+      return new Response(null, { status: 200 });
+    });
+
+    await expect(applyKyronVideoFormat(14826, setup)).resolves.toBe("applied");
+    vi.unstubAllGlobals();
+
+    const byName = (name: string) => mocks.writes.filter((write) => write.name === name);
+
+    expect(byName("create_direct_upload")).toHaveLength(3);
+    expect(puts.map((put) => put.method)).toEqual(["PUT", "PUT", "PUT"]);
+    // The page is the lesson's video background, not its logo.
+    expect(byName("update_lesson")[0].args).toMatchObject({
+      slide_template: "custom_background",
+      image_signed_id: "signed-1",
+      should_scenes_show_logo: false,
+      primary_color: "#A32638",
+    });
+    expect(byName("update_lesson")[0].args).not.toHaveProperty("logo_image_signed_id");
+
+    const [opening, closing] = byName("update_lesson_activity");
+    const openingScenes = (opening.args.lecture_video as { scenes: Array<Record<string, unknown>> }).scenes;
+    const closingScenes = (closing.args.lecture_video as { scenes: Array<Record<string, unknown>> }).scenes;
+
+    // The Introduction's scenes move down one place; the opening page goes first.
+    expect(opening.args.id).toBe(504101);
+    expect(openingScenes).toEqual([
+      { id: 610127, scene_order: 1 },
+      { id: 610128, scene_order: 2 },
+      expect.objectContaining({
+        scene_order: 0,
+        scene_title: FORMAT_OPENING_TITLE,
+        scene_layout: "full_bleed_image",
+        scene_image_signed_id: "signed-2",
+        avatar_style: "invisible",
+      }),
+    ]);
+    // No conclusion in this lesson: the closing page follows the last lecture.
+    expect(closing.args.id).toBe(504105);
+    expect(closingScenes).toEqual([
+      expect.objectContaining({ scene_order: 4, scene_title: FORMAT_CLOSING_TITLE, scene_image_signed_id: "signed-3" }),
+    ]);
+    expect(JSON.stringify(mocks.writes)).not.toMatch(/"generate_/);
+  });
+
+  it("does nothing when the format is already there", async () => {
+    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.extraScenes = {
+      "504101": [{ id: 1, scene_order: 9, scene_title: FORMAT_OPENING_TITLE }],
+      "504105": [{ id: 2, scene_order: 9, scene_title: FORMAT_CLOSING_TITLE }],
+    };
+
+    await expect(applyKyronVideoFormat(14826, setup)).resolves.toBe("already_applied");
+    expect(mocks.writes).toEqual([]);
+  });
+
+  it("keeps the format's pages out of what QA checks", async () => {
+    mocks.extraScenes = { "504101": [{ id: 3, scene_order: 9, scene_title: FORMAT_OPENING_TITLE, scene_narration: "Welcome." }] };
+
+    const data = await readKyronLessonData(14826);
+    const intro = mapKyronLesson(data).activities.find((activity) => activity.id === "504101");
+
+    expect(intro?.scenes?.some((scene) => scene.title === FORMAT_OPENING_TITLE)).toBe(false);
   });
 });
 

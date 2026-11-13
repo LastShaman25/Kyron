@@ -44,6 +44,8 @@ export async function evaluateStructure({
     );
     const placeholders = findUnfinishedText(activity);
     const integrityProblems = findQuestionProblems(activity);
+    const setupProblems = findSceneSetupProblems(activity);
+    const setupKnown = (activity.scenes ?? []).some((scene) => scene.layout !== undefined);
 
     checks.push(
       check("structure.required-fields", activity.id, missing.length === 0 ? "pass" : "fail",
@@ -63,6 +65,12 @@ export async function evaluateStructure({
             ? "pass"
             : "fail",
         integrityProblems[0]?.message ?? "Question structure is valid.",
+      ),
+      check(
+        "structure.scene-setup",
+        activity.id,
+        !setupKnown ? "not_applicable" : setupProblems.length === 0 ? "pass" : "fail",
+        setupProblems[0]?.message ?? "Every scene is generated and set up for its layout.",
       ),
     );
 
@@ -107,10 +115,86 @@ export async function evaluateStructure({
           quote: problem.observed ?? problem.message,
         }),
       ),
+      ...setupProblems.map((problem) => ({
+        ...finding({
+          criterionId: "structure.scene-setup",
+          activityId: activity.id,
+          fieldPath: `scenes.${problem.sceneId}.setup`,
+          severity: problem.severity,
+          observedText: null,
+          expectedBehavior: problem.expected,
+          rationale: `${problem.label}: ${problem.message}`,
+          quote: `${problem.label}: ${problem.message}`,
+        }),
+        // QA cannot add pictures or regenerate scenes (that would render), so a
+        // blocking setup problem goes straight to the person's review.
+        ...(problem.severity === "major"
+          ? {
+              escalationReason: `${problem.label}: ${problem.message} Fix it in Kyron Studio, or approve the template anyway.`,
+            }
+          : {}),
+      })),
     );
   }
 
   return { checks, findings, usage: [] };
+}
+
+// Layouts that show the scene's picture.
+const PICTURE_LAYOUTS = new Set(["image_info", "full_bleed_image"]);
+
+type SceneSetupProblem = {
+  sceneId: string;
+  // "Scene N (title)", numbered as the review page shows the scenes.
+  label: string;
+  severity: FindingDraft["severity"];
+  message: string;
+  expected: string;
+};
+
+// Each scene's setup as Kyron generated it: generated at all, a picture where
+// the layout shows one, and something to say or show (waiting videos are meant
+// to be silent). Scenes read before the setup was recorded are skipped.
+function findSceneSetupProblems(activity: QaActivity): SceneSetupProblem[] {
+  return (activity.scenes ?? []).flatMap((scene, index): SceneSetupProblem[] => {
+    if (scene.layout === undefined) {
+      return [];
+    }
+
+    const label = `Scene ${index + 1}${scene.title ? ` (${scene.title})` : ""}`;
+
+    if (scene.generationFailed) {
+      return [{
+        sceneId: scene.id,
+        label,
+        severity: "major",
+        message: "Kyron did not finish generating this scene, so it cannot render.",
+        expected: "A scene Kyron generated without errors.",
+      }];
+    }
+
+    if (scene.layout && PICTURE_LAYOUTS.has(scene.layout) && scene.hasImage === false) {
+      return [{
+        sceneId: scene.id,
+        label,
+        severity: "major",
+        message: "This scene's layout shows a picture, but the scene has none, so the video would show an empty frame.",
+        expected: "A picture for a scene whose layout shows one.",
+      }];
+    }
+
+    if (!scene.part.endsWith("wait_video") && !scene.narration && !scene.onScreenText) {
+      return [{
+        sceneId: scene.id,
+        label,
+        severity: "minor",
+        message: "This scene has neither narration nor on-screen text.",
+        expected: "Narration or on-screen text for every scene.",
+      }];
+    }
+
+    return [];
+  });
 }
 
 // Placeholders and nonsense in learner-facing text, one per field. Kyron

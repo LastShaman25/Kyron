@@ -192,14 +192,43 @@ function RenderFailed({ detail, onRerun }: { detail: QaRunDetailResponse; onReru
           approval before rendering. Each render re-renders every video in the lesson.
         </span>
         {error ? <span>{error}</span> : null}
-        <span>
+        <span className="flex flex-wrap gap-2">
           <Button disabled={working} onClick={() => void rerun()} size="sm" type="button" variant="outline">
             {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <RefreshCw aria-hidden="true" />}
             Run QA again
           </Button>
+          {run.media?.status === "failed" ? <CopySupportReport detail={detail} /> : null}
         </span>
       </span>
     </InlineNotice>
+  );
+}
+
+// A failed render that may be Kyron's own problem: a report to send to Kyron
+// support, from what the app recorded. No signed links are included.
+function CopySupportReport({ detail }: { detail: QaRunDetailResponse }) {
+  const [copied, setCopied] = useState(false);
+  const run = detail.run;
+  const report = [
+    `Kyron draft ${detail.lesson.kyronLessonId ?? "unknown"}: the lesson videos failed to render.`,
+    `What the app saw: ${run.media?.message ?? run.stageMessage}`,
+    `Render approved ${formatDateTime(run.renderApproval?.decidedAt ?? null)}; QA run ${run.id}.`,
+  ].join("\n");
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <Button onClick={() => void copy()} size="sm" type="button" variant="ghost">
+      {copied ? "Copied" : "Copy report for Kyron support"}
+    </Button>
   );
 }
 

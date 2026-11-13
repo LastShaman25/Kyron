@@ -8,6 +8,7 @@ import {
   draftGeneration,
   failuresChanged,
   parseBuildCheck,
+  readyForReview,
 } from "@/server/drafts/kyron-drafts/generation";
 import {
   claimNextBuildCheck,
@@ -26,6 +27,7 @@ import type {
   PageRequest,
   PageResult,
 } from "@/server/http/pagination";
+import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import { getCurrentUser } from "@/server/identity/current-user";
 import {
   createKyronLessonCollection,
@@ -144,6 +146,15 @@ export async function checkNextKyronBuild(): Promise<boolean> {
 
     await saveBuildCheck(claimed.id, check);
 
+    // Kyron built the template and only its videos failed: QA checks the
+    // content and the person reviews it; the approved render redoes the videos.
+    // Only once Kyron's status settled on "error": while it still says
+    // "started", Kyron may be rendering, and a person can go on with the
+    // "Review the template" button if it is stuck.
+    if (claimed.status === "error" && readyForReview(check)) {
+      await notifyQaOfCompletedDraft({ id: claimed.id });
+    }
+
     if (check.failed.length > 0 && failuresChanged(parseBuildCheck(claimed.previous), check)) {
       await logEvent({
         category: "draft",
@@ -164,6 +175,42 @@ export async function checkNextKyronBuild(): Promise<boolean> {
   }
 
   return claimed !== null;
+}
+
+export class BuildNotReviewableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BuildNotReviewableError";
+  }
+}
+
+// "Review the template": the person asks to go on with a build whose REST
+// status failed or is stuck. A fresh read-only check confirms Kyron generated
+// the whole template; then QA checks it and the review follows. Nothing is
+// rendered here; the approved render is the last step.
+export async function reviewKyronBuildForCurrentUser(workspaceId: string): Promise<Draft> {
+  const user = await getCurrentUser();
+  const workspace = await getDraftWorkspaceById(workspaceId, user.id);
+
+  if (!workspace?.kyronDraftId) {
+    throw new BuildNotReviewableError("This draft has not been sent to Kyron yet.");
+  }
+
+  const check = await readKyronBuildProblems(workspace.kyronDraftId);
+
+  await saveBuildCheck(workspace.kyronDraftId, check);
+
+  if (!readyForReview(check)) {
+    throw new BuildNotReviewableError(
+      check.collectionStatus !== "done"
+        ? "Kyron is still building this draft. Try again when it finishes."
+        : "Kyron did not generate every scene, so the template is incomplete. Open the failed activities in Kyron Studio.",
+    );
+  }
+
+  await queueQaForCompletedDraft({ id: workspace.kyronDraftId });
+
+  return syncDraft(workspace.kyronDraftId);
 }
 
 // Adds how the build is going to a draft Kyron is still building or that
@@ -316,7 +363,7 @@ async function persistDraft(draft: Draft): Promise<void> {
   }
 }
 
-async function notifyQaOfCompletedDraft(draft: Draft): Promise<void> {
+async function notifyQaOfCompletedDraft(draft: { id: number }): Promise<void> {
   try {
     await queueQaForCompletedDraft(draft);
   } catch (error) {
