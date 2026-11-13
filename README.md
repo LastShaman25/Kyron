@@ -34,9 +34,9 @@ Files linked to active workspaces cannot be deleted.
 
 ## Local setup
 
-1. Copy `.env.example` to `.env.local` and add the required values. For
-   local work set `AUTH_MODE=access-code` and generate `SESSION_SECRET` and
-   `TOKEN_ENCRYPTION_KEY` with the commands shown in `.env.example`.
+1. Copy `.env.example` to `.env.local` and add the required values. Generate
+   `SESSION_SECRET` and `TOKEN_ENCRYPTION_KEY` with the commands shown in
+   `.env.example`.
 2. Link the project with `npx vercel link`.
 3. Connect the Vercel Blob store to the project for Development (Vercel →
    Storage → the store → Connect Project), then run
@@ -47,21 +47,19 @@ Files linked to active workspaces cannot be deleted.
    set up. Always name the file: a bare `vercel env pull` overwrites
    `.env.local`. For `npm run dev`, values in `.env.development.local` win
    over `.env.local`, so after each pull keep only the `BLOB_*` and `VERCEL_*`
-   entries in it and delete anything else (such as `DATABASE_URL` or
-   `AUTH_MODE`).
+   entries in it and delete anything else (such as `DATABASE_URL`).
 4. Run `npm install`.
 5. Run `npm run db:migrate`.
 6. Run `npm run dev`.
 
 ### Sign-in
 
-With `AUTH_MODE=access-code`, the app skips Clerk and accepts the preset codes
-in `ACCESS_CODE_ADMIN` and `ACCESS_CODE_DEVELOPER`. Short codes only work on
-`localhost`; any other host needs both codes to be at least 24 characters. The admin can manage the Kyron connection. The developer uses the
-product as a normal user. Each code has its own drafts, sources, and batches.
-
-With `AUTH_MODE=clerk` (the default when unset), Clerk handles authentication
-and records are scoped to the signed-in Clerk user ID.
+The app accepts two preset codes, `ACCESS_CODE_ADMIN` and
+`ACCESS_CODE_DEVELOPER`; a signed cookie (`SESSION_SECRET`) keeps the session.
+Short codes only work on `localhost`; any other host needs both codes to be at
+least 24 characters. The admin can manage the Kyron connection. The developer
+uses the product as a normal user. Each code has its own drafts, sources, and
+batches. There is no other sign-in (Clerk was removed).
 
 ### Kyron MCP connection (development)
 
@@ -150,16 +148,14 @@ The app is entirely Next.js (App Router pages, Route Handlers and `proxy.ts`);
    skips new files), then check that `git status --short` lists nothing new.
    The deploy needs files that start untracked, such as `vercel.json`,
    `app/oauth/` and new migrations.
-1. **Sign-in codes:** keep `AUTH_MODE=access-code` and set two new codes of at
-   least 24 characters, one for the admin and one shared by staff (shorter
-   codes only work on localhost; the deployed site refuses to serve with them).
-   Generate each with
+1. **Sign-in codes:** set two new, different codes of at least 24 characters,
+   one for the admin and one shared by staff (shorter codes only work on
+   localhost; the deployed site refuses to serve with them). Generate each with
    `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
-   Clerk (`AUTH_MODE=clerk`) can replace the codes later.
 2. **Environment variables:** add to the Vercel project for **Production
    only** (untick Preview and Development, which Vercel's form selects by
    default; otherwise a local pull would bring the production database and
-   codes onto your machine) `AUTH_MODE`, `ACCESS_CODE_ADMIN`, `ACCESS_CODE_DEVELOPER`, `SESSION_SECRET`,
+   codes onto your machine) `ACCESS_CODE_ADMIN`, `ACCESS_CODE_DEVELOPER`, `SESSION_SECRET`,
    `DATABASE_URL` (the production database, step 3), `TOKEN_ENCRYPTION_KEY`,
    `CRON_SECRET`, `KYRON_API_KEY`, `KYRON_API_BASE_URL`, `QA_*`, `OPENAI_*`
    and `AI_GATEWAY_API_KEY`. Check the AI Gateway key still has budget (AI
@@ -220,7 +216,7 @@ Known gaps:
 
 ## Main routes
 
-- `/sign-in`: access-code or Clerk sign-in, depending on `AUTH_MODE`
+- `/sign-in`: access-code sign-in
 - `/qa`: QA agent checks, production jobs (`/qa/production`), escalations, defects (`/qa/defects`) and rubrics
 - `/kyron`: admin Kyron MCP connection, course content and QA revisions (`/kyron/content`), and the tool catalog (`/kyron/tools`)
 - `/drafts`: workspace management and status filters

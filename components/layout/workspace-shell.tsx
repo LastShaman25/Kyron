@@ -1,6 +1,5 @@
 "use client";
 
-import { UserButton, useUser } from "@clerk/nextjs";
 import {
   FileText,
   FolderOpen,
@@ -36,10 +35,17 @@ type WorkspaceShellProps = {
   children: ReactNode;
 };
 
-const AccountContext = createContext<WorkspaceAccount>({
-  mode: "clerk",
-  role: "user",
-});
+const AccountContext = createContext<WorkspaceAccount | null>(null);
+
+function useAccount(): WorkspaceAccount {
+  const account = useContext(AccountContext);
+
+  if (!account) {
+    throw new Error("useAccount must be used inside WorkspaceShell.");
+  }
+
+  return account;
+}
 
 export function WorkspaceShell({ account, children }: WorkspaceShellProps) {
   return (
@@ -224,30 +230,7 @@ function BrandContent() {
 }
 
 function CurrentUserMenu({ compact = false }: { compact?: boolean }) {
-  const account = useContext(AccountContext);
-
-  if (account.mode === "access-code") {
-    return (
-      <AccessCodeUserMenu
-        compact={compact}
-        name={account.name}
-        role={account.role}
-      />
-    );
-  }
-
-  return <ClerkUserMenu compact={compact} />;
-}
-
-function AccessCodeUserMenu({
-  compact,
-  name,
-  role,
-}: {
-  compact: boolean;
-  name: string;
-  role: "admin" | "developer";
-}) {
+  const { name, role } = useAccount();
   const [signingOut, setSigningOut] = useState(false);
 
   async function handleSignOut() {
@@ -290,40 +273,6 @@ function AccessCodeUserMenu({
   );
 }
 
-function ClerkUserMenu({ compact }: { compact: boolean }) {
-  const { isLoaded, user } = useUser();
-
-  if (!isLoaded) {
-    return (
-      <div
-        aria-label="Loading user"
-        className="h-9 w-full animate-pulse rounded-lg bg-muted"
-      />
-    );
-  }
-
-  if (!user) {
-    return null;
-  }
-
-  if (compact) {
-    return <UserButton />;
-  }
-
-  const name = user.fullName ?? user.username ?? "Signed-in user";
-  const email = user.primaryEmailAddress?.emailAddress ?? "";
-
-  return (
-    <div className="flex min-w-0 items-center gap-3">
-      <UserButton />
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium">{name}</p>
-        <p className="truncate text-xs text-muted-foreground">{email}</p>
-      </div>
-    </div>
-  );
-}
-
 function NewDraftLink({ className }: { className?: string }) {
   return (
     <Link
@@ -340,7 +289,7 @@ function NewDraftLink({ className }: { className?: string }) {
 }
 
 function PrimaryNavigationLinks({ pathname }: { pathname: string }) {
-  const account = useContext(AccountContext);
+  const account = useAccount();
 
   return (
     <>
@@ -368,14 +317,12 @@ function PrimaryNavigationLinks({ pathname }: { pathname: string }) {
         icon={ShieldCheck}
         label="QA agent"
       />
-      {account.role === "admin" || account.role === "developer" ? (
-        <NavigationLink
-          active={pathname.startsWith("/logs")}
-          href="/logs"
-          icon={ScrollText}
-          label="Logs"
-        />
-      ) : null}
+      <NavigationLink
+        active={pathname.startsWith("/logs")}
+        href="/logs"
+        icon={ScrollText}
+        label="Logs"
+      />
       {account.role === "admin" ? (
         <NavigationLink
           active={pathname.startsWith("/kyron")}

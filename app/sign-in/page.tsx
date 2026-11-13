@@ -1,8 +1,5 @@
-import { SignIn } from "@clerk/nextjs";
-
 import { AccessCodeSignInForm } from "@/features/auth/components/access-code-sign-in-form";
 import { safeRedirectPath } from "@/lib/safe-redirect";
-import { getAuthMode } from "@/server/identity/auth-config";
 
 type SignInPageProps = {
   searchParams: Promise<{ redirect_url?: string | string[] }>;
@@ -24,11 +21,7 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
           </div>
         </div>
 
-        {getAuthMode() === "access-code" ? (
-          <AccessCodeSignInForm redirectTo={safeRedirectPath(redirectUrl)} />
-        ) : (
-          <SignIn fallbackRedirectUrl="/drafts" />
-        )}
+        <AccessCodeSignInForm redirectTo={safeRedirectPath(redirectUrl)} />
       </div>
     </main>
   );

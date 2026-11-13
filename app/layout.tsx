@@ -1,10 +1,8 @@
-import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
 import { IBM_Plex_Sans, Saira } from "next/font/google";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
-import { getAuthMode } from "@/server/identity/auth-config";
 
 import "./globals.css";
 
@@ -30,7 +28,7 @@ type RootLayoutProps = Readonly<{
 }>;
 
 export default function RootLayout({ children }: RootLayoutProps) {
-  const document = (
+  return (
     <html
       className={cn(
         "scroll-smooth motion-reduce:scroll-auto",
@@ -46,10 +44,4 @@ export default function RootLayout({ children }: RootLayoutProps) {
       </body>
     </html>
   );
-
-  if (getAuthMode() === "access-code") {
-    return document;
-  }
-
-  return <ClerkProvider afterSignOutUrl="/sign-in">{document}</ClerkProvider>;
 }

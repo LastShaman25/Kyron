@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAccessCodes } from "@/server/env";
 import {
   noStoreHeaders,
-  notFoundErrorResponse,
   rateLimitedErrorResponse,
   requestErrorResponse,
   unauthorizedErrorResponse,
@@ -14,7 +13,7 @@ import {
   resolveAccessCode,
   signInAttemptLimiter,
 } from "@/server/identity/access-codes";
-import { getAuthMode, getSessionSecret } from "@/server/identity/auth-config";
+import { getSessionSecret } from "@/server/identity/auth-config";
 import {
   createSessionToken,
   SESSION_COOKIE_NAME,
@@ -29,10 +28,6 @@ export const dynamic = "force-dynamic";
 const MAX_CODE_LENGTH = 200;
 
 export async function POST(request: NextRequest) {
-  if (getAuthMode() !== "access-code") {
-    return notFoundErrorResponse("Access-code sign-in is not enabled.");
-  }
-
   if (!hasSameOrigin(request)) {
     return requestErrorResponse("Request origin is not allowed.", 403);
   }

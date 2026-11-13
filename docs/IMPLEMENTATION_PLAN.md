@@ -165,12 +165,16 @@ Kyron public upload workflow accepts only PDF and PPTX.
 
 ## Authentication
 
-- Clerk provides sign-in, session management, and the user menu.
-- Next.js Proxy protects workspace, batch, draft, and related API routes.
-- A server-only `getCurrentUser` helper resolves the authenticated Clerk user.
-- Existing text `created_by_id` columns store Clerk user IDs and scope queries.
+- Two preset access codes (admin and developer) sign in; a signed session
+  cookie (`SESSION_SECRET`) keeps the session.
+- Next.js Proxy (`proxy.ts`) protects workspace, batch, draft, and related API
+  routes; the QA Cron route checks `CRON_SECRET` itself.
+- A server-only `getCurrentUser` helper resolves the signed-in access-code
+  identity.
+- Existing text `created_by_id` columns store that identity's ID and scope
+  queries.
 - Vercel Authentication remains separate preview-deployment protection.
-- Microsoft OAuth and any tenant access policy are configured in Clerk.
+- Clerk was removed in November 2026; per-person accounts are deferred.
 
 ## Source-file and batch model
 
@@ -204,7 +208,8 @@ Kyron public upload workflow accepts only PDF and PPTX.
 
 ## Next milestones
 
-1. Enable Microsoft sign-in in Clerk and verify owner-scoped data isolation.
+1. Add per-person sign-in (for example Microsoft) and verify owner-scoped data
+   isolation.
 2. Add durable background jobs before increasing the batch limit or expected
    processing time.
 3. Live-test Batch default destinations, per-workspace overrides, and nested

@@ -1,12 +1,11 @@
 import "server-only";
 
-import { currentUser } from "@clerk/nextjs/server";
 import { cookies } from "next/headers";
 
 import type { UserRole, WorkspaceAccount } from "@/types/api";
 
 import { ACCESS_IDENTITIES } from "./access-codes";
-import { getAuthMode, getSessionSecret } from "./auth-config";
+import { getSessionSecret } from "./auth-config";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "./session-token";
 
 export type CurrentUser = {
@@ -31,10 +30,7 @@ export class ForbiddenError extends Error {
 }
 
 export async function getCurrentUser(): Promise<CurrentUser> {
-  const user =
-    getAuthMode() === "access-code"
-      ? await findAccessCodeUser()
-      : await findClerkUser();
+  const user = await findAccessCodeUser();
 
   if (!user) {
     throw new AuthenticationRequiredError();
@@ -56,17 +52,13 @@ export async function requireCurrentUserRole(
 }
 
 export async function getWorkspaceAccount(): Promise<WorkspaceAccount | null> {
-  if (getAuthMode() === "clerk") {
-    return { mode: "clerk", role: "user" };
-  }
-
   const user = await findAccessCodeUser();
 
   if (!user || user.role === "user") {
     return null;
   }
 
-  return { mode: "access-code", name: user.name, role: user.role };
+  return { name: user.name, role: user.role };
 }
 
 async function findAccessCodeUser(): Promise<CurrentUser | null> {
@@ -84,27 +76,4 @@ async function findAccessCodeUser(): Promise<CurrentUser | null> {
   }
 
   return { ...identity };
-}
-
-async function findClerkUser(): Promise<CurrentUser | null> {
-  const clerkUser = await currentUser();
-
-  if (!clerkUser) {
-    return null;
-  }
-
-  const email =
-    clerkUser.primaryEmailAddress?.emailAddress ??
-    clerkUser.emailAddresses[0]?.emailAddress;
-
-  if (!email) {
-    throw new Error("The authenticated user does not have an email address.");
-  }
-
-  return {
-    id: clerkUser.id,
-    name: clerkUser.fullName ?? clerkUser.username ?? email,
-    email,
-    role: "user",
-  };
 }

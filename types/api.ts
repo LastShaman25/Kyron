@@ -421,9 +421,7 @@ export type AccessRole = "admin" | "developer";
 
 export type UserRole = AccessRole | "user";
 
-export type WorkspaceAccount =
-  | { mode: "clerk"; role: "user" }
-  | { mode: "access-code"; name: string; role: AccessRole };
+export type WorkspaceAccount = { name: string; role: AccessRole };
 
 export type AccessCodeSignInRequest = {
   code: string;

@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
-    "@clerk/nextjs": "^7.8.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@napi-rs/canvas": "^1.0.8",
     "@neondatabase/serverless": "^1.1.0",

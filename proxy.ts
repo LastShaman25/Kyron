@@ -1,69 +1,17 @@
-import {
-  clerkMiddleware,
-  createRouteMatcher,
-} from "@clerk/nextjs/server";
-import {
-  type NextFetchEvent,
-  type NextRequest,
-  NextResponse,
-} from "next/server";
+import { type NextRequest, NextResponse } from "next/server";
 
 import {
   accessCodesAllowedOn,
-  getAuthMode,
   getSessionSecret,
   SHORT_ACCESS_CODES_MESSAGE,
 } from "@/server/identity/auth-config";
+import { requiresSignIn } from "@/server/identity/protected-routes";
 import {
   SESSION_COOKIE_NAME,
   verifySessionToken,
 } from "@/server/identity/session-token";
 
-const isProtectedRoute = createRouteMatcher([
-  "/drafts(.*)",
-  "/batches(.*)",
-  "/sources(.*)",
-  "/kyron(.*)",
-  "/qa(.*)",
-  "/logs(.*)",
-  "/api/qa(.*)",
-  "/api/batches(.*)",
-  "/api/production(.*)",
-  "/api/logs(.*)",
-  "/api/drafts(.*)",
-  "/api/draft-workspaces(.*)",
-  "/api/organization(.*)",
-  "/api/kyron-folders(.*)",
-  "/api/kyron-mcp(.*)",
-  "/api/kyron-content(.*)",
-  "/api/source-files(.*)",
-  "/api/source-files/complete",
-  "/api/uploads(.*)",
-]);
-
-// Authenticated by CRON_SECRET in the route itself, not by a user session.
-const isMachineRoute = createRouteMatcher(["/api/qa/driver"]);
-
-const clerkProxy = clerkMiddleware(
-  async (auth, request) => {
-    if (isProtectedRoute(request) && !isMachineRoute(request)) {
-      await auth.protect();
-    }
-  },
-  {
-    signInUrl: "/sign-in",
-  },
-);
-
-export default function proxy(request: NextRequest, event: NextFetchEvent) {
-  if (getAuthMode() === "access-code") {
-    return accessCodeProxy(request);
-  }
-
-  return clerkProxy(request, event);
-}
-
-async function accessCodeProxy(request: NextRequest) {
+export default async function proxy(request: NextRequest) {
   // Short local codes only work on the developer's own machine; the deployed
   // site needs long codes. A request counts as local only when every host it
   // names is local.
@@ -78,7 +26,7 @@ async function accessCodeProxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/drafts", request.url));
   }
 
-  if (signedIn || !isProtectedRoute(request) || isMachineRoute(request)) {
+  if (signedIn || !requiresSignIn(pathname)) {
     return NextResponse.next();
   }
 
@@ -134,6 +82,5 @@ export const config = {
   matcher: [
     "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
     "/(api|trpc)(.*)",
-    "/__clerk/(.*)",
   ],
 };

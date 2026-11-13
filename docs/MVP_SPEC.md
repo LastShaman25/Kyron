@@ -38,7 +38,7 @@ keeping a human responsible for reviewing and submitting the course setup.
 - Browser polling and explicit list synchronization
 - Status filters: Editing, In progress, Complete, Needs attention
 - Preview and editor handoff
-- Clerk-authenticated, user-scoped workspace and draft history
+- Access-code sign-in with user-scoped workspace and draft history
 - Private, user-scoped Source Library with upload, usage, and guarded deletion
 - Optional PDF/PPTX attachment transfer during Kyron draft creation
 - Kyron destination selection for individual and Batch workspaces
@@ -50,7 +50,7 @@ keeping a human responsible for reviewing and submitting the course setup.
 - Vercel Blob stores private source-file bytes.
 - Neon stores local workspaces, source-file metadata and relationships, Kyron
   IDs, last-observed status, and course-setup calibration snapshots.
-- Clerk user IDs scope every workspace and draft query.
+- The signed-in access-code identity scopes every workspace and draft query.
 - A Kyron `404` marks a saved draft unavailable. The user may then explicitly
   delete its local workspace and synchronization record.
 - Only workspace-created records appear in the management list.
