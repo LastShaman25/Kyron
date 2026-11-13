@@ -99,6 +99,7 @@ const workspace: DraftWorkspace = {
   status: "editing",
   statusMessage: "",
   sourceText: "",
+  videoFormat: "cpe",
   kyronDraftId: null,
   submittedAt: null,
   kyronDestination: { folderId: null, path: [] },
@@ -155,6 +156,7 @@ describe("batch course setup calibration", () => {
         },
       ],
       destination,
+      "cpe",
     );
   });
 

@@ -82,6 +82,7 @@ export async function saveDraft(
       kyron_updated_at,
       kyron_availability,
       kyron_checked_at,
+      status_message_changed_at,
       created_by_id,
       created_by_name,
       created_by_email
@@ -98,6 +99,7 @@ export async function saveDraft(
       ${draft.updatedAt},
       ${"available"},
       NOW(),
+      NOW(),
       ${user.id},
       ${user.name},
       ${user.email}
@@ -109,6 +111,12 @@ export async function saveDraft(
         drafts.asset_type
       ),
       status = EXCLUDED.status,
+      status_message_changed_at = CASE
+        WHEN drafts.status IS DISTINCT FROM EXCLUDED.status
+          OR drafts.status_message IS DISTINCT FROM EXCLUDED.status_message
+        THEN NOW()
+        ELSE COALESCE(drafts.status_message_changed_at, NOW())
+      END,
       status_message = EXCLUDED.status_message,
       preview_url = EXCLUDED.preview_url,
       editor_url = EXCLUDED.editor_url,
@@ -229,6 +237,105 @@ export async function listDraftsByIds(
   )) as DraftRow[];
 
   return rows.map(toStoredDraft);
+}
+
+// The next draft whose Kyron build needs a read-only look, claimed so two
+// worker ticks do not check it at once: a draft still building after
+// BUILD_CHECK_AFTER_MINUTES (again every BUILD_RECHECK_MINUTES), or a failed
+// one whose status changed since its last check. Only recent drafts.
+export async function claimNextBuildCheck({
+  afterMinutes,
+  recheckMinutes,
+  withinDays,
+}: {
+  afterMinutes: number;
+  recheckMinutes: number;
+  withinDays: number;
+}): Promise<{ id: number; previous: unknown } | null> {
+  const rows = (await getDatabase()`
+    WITH due AS (
+      SELECT kyron_draft_id, kyron_problems AS previous
+      FROM drafts
+      WHERE kyron_availability <> 'unavailable'
+        AND kyron_created_at > NOW() - (${withinDays} * INTERVAL '1 day')
+        AND (
+          (
+            status = 'started'
+            AND kyron_created_at < NOW() - (${afterMinutes} * INTERVAL '1 minute')
+            AND (
+              kyron_problems_checked_at IS NULL
+              OR kyron_problems_checked_at < NOW() - (${recheckMinutes} * INTERVAL '1 minute')
+            )
+          )
+          OR (
+            -- A failed build: checked once per change of Kyron's message. A
+            -- read that failed stored no check, so it is tried again later.
+            status = 'error'
+            AND (
+              kyron_problems_checked_at IS NULL
+              OR kyron_problems_checked_at < NOW() - (${recheckMinutes} * INTERVAL '1 minute')
+            )
+            AND (
+              kyron_problems IS NULL
+              OR (kyron_problems ->> 'checkedAt')::TIMESTAMPTZ
+                < COALESCE(status_message_changed_at, '-infinity'::TIMESTAMPTZ)
+            )
+          )
+        )
+      ORDER BY kyron_problems_checked_at ASC NULLS FIRST
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE drafts
+    SET kyron_problems_checked_at = NOW()
+    FROM due
+    WHERE drafts.kyron_draft_id = due.kyron_draft_id
+    RETURNING drafts.kyron_draft_id, due.previous
+  `) as Array<{ kyron_draft_id: string | number; previous: unknown }>;
+  const row = rows[0];
+
+  return row ? { id: Number(row.kyron_draft_id), previous: row.previous } : null;
+}
+
+export async function saveBuildCheck(draftId: number, check: unknown): Promise<void> {
+  await getDatabase()`
+    UPDATE drafts SET kyron_problems = ${JSON.stringify(check)}::JSONB WHERE kyron_draft_id = ${draftId}
+  `;
+}
+
+// What the status response needs to tell a slow or failed build apart.
+export async function getDraftGenerationRecord(draftId: number): Promise<{
+  createdAt: string;
+  statusMessageChangedAt: string | null;
+  durationSeconds: number | null;
+  problems: unknown;
+} | null> {
+  const rows = (await getDatabase()`
+    SELECT
+      drafts.kyron_created_at,
+      drafts.status_message_changed_at,
+      drafts.kyron_problems,
+      workspace.duration_seconds
+    FROM drafts
+    LEFT JOIN draft_workspaces AS workspace ON workspace.kyron_draft_id = drafts.kyron_draft_id
+    WHERE drafts.kyron_draft_id = ${draftId}
+    LIMIT 1
+  `) as Array<{
+    kyron_created_at: string | Date;
+    status_message_changed_at: string | Date | null;
+    kyron_problems: unknown;
+    duration_seconds: number | null;
+  }>;
+  const row = rows[0];
+
+  return row
+    ? {
+        createdAt: toIsoString(row.kyron_created_at),
+        statusMessageChangedAt: row.status_message_changed_at ? toIsoString(row.status_message_changed_at) : null,
+        durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
+        problems: row.kyron_problems,
+      }
+    : null;
 }
 
 // Drafts Kyron is still generating, for every owner, least recently checked

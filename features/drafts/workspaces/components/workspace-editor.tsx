@@ -36,7 +36,7 @@ import {
   setupChanges,
   type QaSetupValues,
 } from "@/lib/course-setup-changes";
-import type { DraftWorkspace, KyronDestination } from "@/types/api";
+import type { DraftWorkspace, KyronDestination, VideoFormat } from "@/types/api";
 
 // autoGenerate: opened from the new-draft prompt box, so the plan is drafted
 // as soon as the workspace loads (once; the URL flag is then dropped).
@@ -89,6 +89,32 @@ export function WorkspaceEditor({
       .then((freshWorkspace) => setWorkspace(freshWorkspace))
       .catch(() => undefined);
   }, [autosavePhase, workspaceId]);
+
+  // The form stays still while an applied QA suggestion is written and
+  // checked, and opens again once the applied value is loaded, so no autosave
+  // of the older copy undoes it.
+  const [applyBusy, setApplyBusy] = useState(false);
+  const applyBusyRef = useRef(false);
+  const handleApplyBusyChange = useCallback(
+    (busy: boolean) => {
+      if (busy) {
+        applyBusyRef.current = true;
+        setApplyBusy(true);
+        return;
+      }
+
+      if (!applyBusyRef.current) {
+        return;
+      }
+
+      applyBusyRef.current = false;
+      void getDraftWorkspace(workspaceId)
+        .then((freshWorkspace) => setWorkspace(freshWorkspace))
+        .catch(() => undefined)
+        .finally(() => setApplyBusy(false));
+    },
+    [workspaceId],
+  );
 
   // Opened from the prompt box: draft the plan right away, once.
   const startDrafting = useEffectEvent((loadedWorkspace: DraftWorkspace) => {
@@ -162,6 +188,19 @@ export function WorkspaceEditor({
     setSubmissionError(null);
     setQaBlocked(false);
     setIncludeInCalibration(false);
+    setWorkspace(nextWorkspace);
+    autosave.queueSave(nextWorkspace);
+  }
+
+  // The video format is not part of the course setup, so changing it keeps
+  // the calibration choice and any QA block as they are.
+  function handleVideoFormatChange(videoFormat: VideoFormat) {
+    if (!workspace) {
+      return;
+    }
+
+    const nextWorkspace = { ...workspace, videoFormat };
+
     setWorkspace(nextWorkspace);
     autosave.queueSave(nextWorkspace);
   }
@@ -350,7 +389,7 @@ export function WorkspaceEditor({
         <div className="grid min-w-0 gap-5">
           {editingPrompt && !locked ? (
             <CourseSourceCard
-              disabled={locked}
+              disabled={locked || applyBusy}
               generatorState={generator.state}
               hasGeneratedSetup={Boolean(workspace.courseSetupCalibration)}
               onAttachmentLinked={() => setAttachmentRefreshKey((key) => key + 1)}
@@ -362,7 +401,7 @@ export function WorkspaceEditor({
             />
           ) : (
             <PromptSummaryCard
-              editable={!locked && generator.state.phase !== "generating"}
+              editable={!locked && generator.state.phase !== "generating" && !applyBusy}
               onEdit={() => togglePromptEditor(true)}
               sourceText={workspace.sourceText}
               workspaceId={workspace.id}
@@ -379,16 +418,19 @@ export function WorkspaceEditor({
           <WorkspaceForm
             attachmentRefreshKey={attachmentRefreshKey}
             destinationDisabled={locked}
-            disabled={locked || generator.state.phase === "generating"}
+            disabled={locked || generator.state.phase === "generating" || applyBusy}
             fieldErrors={fieldErrors}
             onDestinationChange={handleDestinationChange}
             onChange={handleWorkspaceChange}
+            onVideoFormatChange={handleVideoFormatChange}
             qaValues={qaValues}
             workspace={workspace}
           />
           <WorkspaceQaPanel
+            applyBlocked={locked || generator.state.phase === "generating"}
             beforeApply={() => autosave.saveNow(workspace)}
             generated={polling.state.phase === "complete"}
+            onApplyBusyChange={handleApplyBusyChange}
             onCheckDraft={polling.checkNow}
             onQaSetupValues={handleQaSetupValues}
             onSetupSettled={refreshAfterQa}

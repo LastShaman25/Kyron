@@ -26,6 +26,9 @@ import {
   type KyronDestination,
   LENGTH_LEVELS,
   type LengthLevel,
+  VIDEO_FORMAT_LABELS,
+  VIDEO_FORMATS,
+  type VideoFormat,
 } from "@/types/api";
 
 type WorkspaceFormProps = {
@@ -36,6 +39,8 @@ type WorkspaceFormProps = {
   fieldErrors: Record<string, string[]>;
   onDestinationChange: (destination: KyronDestination) => Promise<void>;
   onChange: (workspace: DraftWorkspace) => void;
+  // Not a course-setup edit, so it has its own handler.
+  onVideoFormatChange: (videoFormat: VideoFormat) => void;
   // What the QA agent last wrote to the setup, to tell its fixes from edits.
   qaValues: QaSetupValues;
   workspace: DraftWorkspace;
@@ -48,6 +53,7 @@ export function WorkspaceForm({
   fieldErrors,
   onDestinationChange,
   onChange,
+  onVideoFormatChange,
   qaValues,
   workspace,
 }: WorkspaceFormProps) {
@@ -130,6 +136,25 @@ export function WorkspaceForm({
             <option value="practice">Practice</option>
             <option value="scenario">Scenario</option>
           </select>
+        </TextField>
+
+        <TextField label="Video format">
+          <select
+            className="h-10 w-full rounded-lg border border-input bg-card px-3.5 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20 disabled:bg-muted/50 disabled:opacity-60"
+            disabled={disabled}
+            id="videoFormat"
+            onChange={(event) => onVideoFormatChange(event.currentTarget.value as VideoFormat)}
+            value={workspace.videoFormat}
+          >
+            {VIDEO_FORMATS.map((format) => (
+              <option key={format} value={format}>
+                {VIDEO_FORMAT_LABELS[format]}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs leading-relaxed text-muted-foreground">
+            The background, opening page and closing page of every video.
+          </span>
         </TextField>
 
         <FormGroupLabel>Course</FormGroupLabel>

@@ -7,7 +7,9 @@ export function findingOutcome(finding: QaFinding, active = false): string {
 
   if (finding.status === "fixed") {
     if (appliedByPerson) {
-      return "Applied";
+      // Written by the run and not refused or undone since: a successful
+      // write clears the note.
+      return finding.repairAttempts > 0 && !finding.escalationReason ? "Applied" : "Resolved";
     }
 
     return finding.repairAttempts > 0 ? "Fixed automatically" : "Resolved";
@@ -27,8 +29,9 @@ export function findingOutcome(finding: QaFinding, active = false): string {
       return "Applying…";
     }
 
+    // The note under the finding says what happened.
     if (appliedByPerson && finding.escalationReason) {
-      return "Not applied";
+      return finding.repairAttempts > 0 ? "Needs a look" : "Not applied";
     }
 
     return finding.severity === "minor" ? "Suggestion" : "Open";

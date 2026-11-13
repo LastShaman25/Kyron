@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Copy } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { InlineNotice } from "@/components/ui/inline-notice";
 import { JsonBlock } from "@/components/ui/json-block";
 import type { KyronClientMetadataSetup } from "@/types/api";
 
@@ -36,6 +37,7 @@ export function KyronClientSetupCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 text-sm">
+        <AddressMismatchNotice redirectUri={setup.redirectUri} />
         {configured ? (
           <p>
             Client ID: <code className="break-all">{setup.clientId}</code>. The
@@ -71,6 +73,7 @@ function SelfHostedClientCard({ setup }: { setup: KyronClientMetadataSetup }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-2 text-sm">
+        <AddressMismatchNotice redirectUri={setup.redirectUri} />
         <p>
           Choose <strong>Connect Kyron</strong> above and approve in Kyron. You sign in once as the
           admin; staff never sign in to Kyron, and every QA run uses this one connection.
@@ -83,6 +86,42 @@ function SelfHostedClientCard({ setup }: { setup: KyronClientMetadataSetup }) {
       </CardContent>
     </Card>
   );
+}
+
+const noSubscription = () => () => undefined;
+
+// Kyron returns to one fixed address, and the app's sign-in belongs to the
+// address it was made on, so connecting from any other address fails.
+function AddressMismatchNotice({ redirectUri }: { redirectUri: string }) {
+  const currentOrigin = useSyncExternalStore(
+    noSubscription,
+    () => window.location.origin,
+    () => null,
+  );
+  const returnOrigin = originOf(redirectUri);
+
+  if (!currentOrigin || !returnOrigin || currentOrigin === returnOrigin) {
+    return null;
+  }
+
+  return (
+    <InlineNotice tone="warning">
+      You are on <code className="break-all">{currentOrigin}</code>, but Kyron sends you back to{" "}
+      <code className="break-all">{returnOrigin}</code>, where you are signed in separately.{" "}
+      <a className="font-medium underline" href={`${returnOrigin}/kyron`}>
+        Open the Kyron page there
+      </a>{" "}
+      and connect from that address.
+    </InlineNotice>
+  );
+}
+
+function originOf(address: string): string | null {
+  try {
+    return new URL(address).origin;
+  } catch {
+    return null;
+  }
 }
 
 function SetupSteps() {

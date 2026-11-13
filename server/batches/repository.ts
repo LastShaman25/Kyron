@@ -22,6 +22,7 @@ import type {
   KyronDestination,
   KyronAvailability,
   SourceFileType,
+  VideoFormat,
 } from "@/types/api";
 
 type BatchRow = {
@@ -65,6 +66,7 @@ export async function createBatchWithWorkspaces(
   user: CurrentUser,
   items: Array<{ workspaceId: string; sourceFileId: string }>,
   destination: KyronDestination,
+  videoFormat: VideoFormat = "cpe",
 ): Promise<void> {
   const sql = getDatabase();
 
@@ -94,6 +96,7 @@ export async function createBatchWithWorkspaces(
           setup_status_message,
           kyron_asset_folder_id,
           kyron_asset_folder_path,
+          video_format,
           created_by_id,
           created_by_name,
           created_by_email
@@ -105,6 +108,7 @@ export async function createBatchWithWorkspaces(
           'Waiting to generate a course setup.',
           ${destination.folderId},
           ${JSON.stringify(destination.path)}::JSONB,
+          ${videoFormat},
           ${user.id},
           ${user.name},
           ${user.email}

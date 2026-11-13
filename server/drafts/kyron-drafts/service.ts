@@ -2,12 +2,23 @@ import "server-only";
 
 import { keepGeneratedStatus } from "@/server/drafts/kyron-drafts/generated-status";
 import {
+  BUILD_CHECK_AFTER_MINUTES,
+  BUILD_CHECK_WITHIN_DAYS,
+  BUILD_RECHECK_MINUTES,
+  draftGeneration,
+  failuresChanged,
+  parseBuildCheck,
+} from "@/server/drafts/kyron-drafts/generation";
+import {
+  claimNextBuildCheck,
+  getDraftGenerationRecord,
   listDraftsByIds,
   listDraftsByUser,
   listDraftsForSynchronization,
   listGeneratingDrafts,
   markDraftAvailabilityUnknown,
   markDraftUnavailable,
+  saveBuildCheck,
   saveDraft,
 } from "@/server/drafts/kyron-drafts/repository";
 import type { StoredDraft } from "@/server/drafts/kyron-drafts/types";
@@ -22,6 +33,9 @@ import {
   KyronClientError,
 } from "@/server/kyron/client";
 import { toDraft } from "@/server/kyron/normalize";
+import { readKyronConnection } from "@/server/kyron-mcp/token-store";
+import { logEvent } from "@/server/logging/writer";
+import { readKyronBuildProblems } from "@/server/qa/kyron-lesson";
 import { draftTemplateChecked, queueQaForCompletedDraft } from "@/server/qa/service";
 import type {
   CreateDraftRequest,
@@ -54,7 +68,7 @@ export async function syncDraft(id: number): Promise<Draft> {
       await notifyQaOfCompletedDraft(draft);
     }
 
-    return draft;
+    return withGeneration(draft);
   } catch (error) {
     if (error instanceof KyronClientError) {
       if (error.code === "KYRON_NOT_FOUND") {
@@ -98,7 +112,91 @@ export async function syncGeneratingDraftsForAllOwners(limit = POLLER_BATCH_SIZE
     }
   }
 
+  await checkNextKyronBuild();
+
   return synced;
+}
+
+// One read-only look per worker tick at a build that runs long or failed
+// (Kyron rate-limits reads), recording the activities that show an error.
+// Nothing is sent to Kyron. A worker without its own Kyron connection claims
+// nothing, so it does not take turns from one that has a connection (local
+// development and the live site share the database but not the sign-in).
+export async function checkNextKyronBuild(): Promise<boolean> {
+  let claimed: Awaited<ReturnType<typeof claimNextBuildCheck>> = null;
+
+  try {
+    if (!(await readKyronConnection())) {
+      return false;
+    }
+
+    claimed = await claimNextBuildCheck({
+      afterMinutes: BUILD_CHECK_AFTER_MINUTES,
+      recheckMinutes: BUILD_RECHECK_MINUTES,
+      withinDays: BUILD_CHECK_WITHIN_DAYS,
+    });
+
+    if (!claimed) {
+      return false;
+    }
+
+    const check = await readKyronBuildProblems(claimed.id);
+
+    await saveBuildCheck(claimed.id, check);
+
+    if (check.failed.length > 0 && failuresChanged(parseBuildCheck(claimed.previous), check)) {
+      await logEvent({
+        category: "draft",
+        event: "draft.kyron_problems",
+        level: "warn",
+        message: `Kyron shows errors in ${check.failed.length} of ${check.activityCount} activities of draft ${claimed.id}: ${check.failed
+          .slice(0, 5)
+          .map((failed) => `"${failed.name}"`)
+          .join(", ")}${check.failed.length > 5 ? " and more" : ""}.`,
+        kyronDraftId: claimed.id,
+      });
+    }
+  } catch (error) {
+    console.warn("Kyron build check skipped.", {
+      draftId: claimed?.id ?? null,
+      message: error instanceof Error ? error.message : "Unknown error",
+    });
+  }
+
+  return claimed !== null;
+}
+
+// Adds how the build is going to a draft Kyron is still building or that
+// failed. A database problem leaves the status response as it was.
+async function withGeneration(draft: Draft): Promise<Draft> {
+  if (draft.status === "done") {
+    return draft;
+  }
+
+  try {
+    const record = await getDraftGenerationRecord(draft.id);
+    const generation = record
+      ? draftGeneration(
+          {
+            check: parseBuildCheck(record.problems),
+            createdAt: record.createdAt,
+            durationSeconds: record.durationSeconds,
+            status: draft.status,
+            statusMessageChangedAt: record.statusMessageChangedAt,
+          },
+          new Date(),
+        )
+      : undefined;
+
+    return generation ? { ...draft, generation } : draft;
+  } catch (error) {
+    console.error("Could not read the draft's build checks.", {
+      draftId: draft.id,
+      message: error instanceof Error ? error.message : "Unknown error",
+    });
+
+    return draft;
+  }
 }
 
 // A template QA already checked stays generated (see keepGeneratedStatus).

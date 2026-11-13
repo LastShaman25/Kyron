@@ -13,6 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { summarizeStatusMessage } from "@/features/drafts/kyron-drafts/build-report";
 import { GENERATING_HINT, generatingElapsedLabel } from "@/features/drafts/kyron-drafts/elapsed";
 import type { DraftPollingState } from "@/features/drafts/kyron-drafts/types";
 import { DraftStatusBadge } from "@/features/drafts/shared/components/draft-status-badge";
@@ -20,6 +21,7 @@ import { getPollingDraftDisplayStatus } from "@/features/drafts/shared/status";
 import Link from "next/link";
 
 import { DeleteWorkspaceButton } from "@/features/drafts/workspaces/components/delete-workspace-button";
+import { KyronBuildReport } from "@/features/drafts/workspaces/components/kyron-build-report";
 import type { WorkspaceAutosaveState } from "@/features/drafts/workspaces/hooks/use-workspace-autosave";
 import type { DraftWorkspace } from "@/types/api";
 
@@ -192,13 +194,16 @@ function SubmittedDraftStatus({
       <CardContent className="grid gap-5 px-5 py-5">
         <div className="grid gap-2">
           <h2 className="text-lg font-bold">
-            {statusHeading(pollingState.phase)}
+            {(pollingState.phase === "generating" ? buildHeading(draft) : null) ?? statusHeading(pollingState.phase)}
           </h2>
           <p className="max-h-40 overflow-y-auto text-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
-            {statusMessage(pollingState, workspace)}
+            {summarizeStatusMessage(statusMessage(pollingState, workspace))}
           </p>
           {draft?.status === "started" && pollingState.lastCheckedAt ? (
             <GeneratingProgress checkedAt={pollingState.lastCheckedAt} startedAt={draft.createdAt} />
+          ) : null}
+          {draft && pollingState.phase !== "unavailable" && pollingState.phase !== "request_error" ? (
+            <KyronBuildReport draft={draft} />
           ) : null}
         </div>
 
@@ -324,6 +329,20 @@ function GeneratingProgress({ checkedAt, startedAt }: { checkedAt: Date; started
       <p>{GENERATING_HINT}</p>
     </div>
   );
+}
+
+// While Kyron still says it is building: a stuck build or one already showing
+// errors is named as such.
+function buildHeading(draft: DraftPollingState["draft"]): string | null {
+  if (draft?.status !== "started" || !draft.generation) {
+    return null;
+  }
+
+  if ((draft.generation.check?.failed.length ?? 0) > 0) {
+    return "Kyron reported problems";
+  }
+
+  return draft.generation.stalled ? "Kyron seems stuck" : null;
 }
 
 function statusHeading(phase: DraftPollingState["phase"]): string {

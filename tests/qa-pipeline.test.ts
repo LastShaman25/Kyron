@@ -435,6 +435,52 @@ describe("applying a course-setup suggestion", () => {
       escalationReason: expect.stringContaining("changed since it was checked"),
     });
     expect(setup.current().learningObjective).toBe("Describe what overfitting looks like.");
+    expect(finished.events.some((event) => event.message.startsWith("Did not apply the suggestion for"))).toBe(true);
+    expect(finished.events.some((event) => event.message.startsWith("Escalated"))).toBe(false);
+  });
+
+  it("refuses to apply when the QA budget is spent, leaving the setup passed", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    mocks.budgetProblem = "This course reached its QA budget.";
+
+    await expect(applySetupSuggestion("ws-1", finding.id, user)).rejects.toThrow(/QA budget.*not applied/);
+    expect(await repository.getRun(run.id)).toMatchObject({ stage: "passed", pendingSteps: [] });
+    expect(setup.current().learningObjective).toBe("Classify models as overfit or not.");
+  });
+
+  it("finishes as passed when the budget runs out before the write", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    await applySetupSuggestion("ws-1", finding.id, user);
+    mocks.budgetProblem = "This course reached its QA budget.";
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("passed");
+    expect(firstFinding(finished)).toMatchObject({
+      status: "open",
+      escalationReason: "Not applied: This course reached its QA budget.",
+    });
+    expect(setup.current().learningObjective).toBe("Classify models as overfit or not.");
+  });
+
+  it("finishes as passed when the budget runs out after the write", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    await applySetupSuggestion("ws-1", finding.id, user);
+    await processNextStep(run.id); // revise writes the change
+    mocks.budgetProblem = "This course reached its QA budget.";
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("passed");
+    expect(firstFinding(finished)).toMatchObject({
+      status: "open",
+      proposedPatch: null,
+      escalationReason: "Applied, but not re-checked: This course reached its QA budget.",
+    });
+    expect(setup.current().learningObjective).toBe(SUGGESTED);
   });
 
   it("makes an admin's Accept change in the full report apply a minor finding", async () => {

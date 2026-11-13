@@ -8,7 +8,7 @@ import type { StoredQaRun } from "@/server/qa/types";
 import type { DraftWorkspace, ProductionJob, ProductionStage } from "@/types/api";
 
 import {
-  getDraftStatus,
+  getDraftBuildState,
   getJobByWorkspace,
   getWorkspaceCostUsd,
   insertJobIfMissing,
@@ -72,10 +72,11 @@ export async function advanceProductionJobs(limit = SCHEDULER_BATCH_SIZE): Promi
       getLatestWorkspaceRun(job.workspaceId, "lesson"),
       getWorkspaceCostUsd(job.workspaceId),
     ]);
-    const draftStatus = workspace?.kyronDraftId ? await getDraftStatus(workspace.kyronDraftId) : null;
+    const build = workspace?.kyronDraftId ? await getDraftBuildState(workspace.kyronDraftId) : null;
     const state = productionStateFor({
       workspace,
-      draftStatus,
+      draftStatus: build?.status ?? null,
+      kyronFailedActivities: build?.failedActivities ?? 0,
       setupRun,
       lessonRun,
       costUsd,
@@ -146,6 +147,7 @@ export function productionStateFor({
   budgetUsd,
   costUsd,
   draftStatus,
+  kyronFailedActivities = 0,
   lessonRun,
   setupRun,
   workspace,
@@ -153,6 +155,8 @@ export function productionStateFor({
   budgetUsd: number;
   costUsd: number;
   draftStatus: string | null;
+  // Activities the last read-only build check found in error.
+  kyronFailedActivities?: number;
   lessonRun: StoredQaRun | null;
   setupRun: StoredQaRun | null;
   workspace: DraftWorkspace | null;
@@ -175,12 +179,21 @@ export function productionStateFor({
   // "started" is about video rendering, which the lesson run reports.
   const templateChecked = lessonRun?.source === "kyron_mcp";
 
+  const failedInKyron =
+    kyronFailedActivities > 0
+      ? `Kyron shows errors in ${kyronFailedActivities} ${kyronFailedActivities === 1 ? "activity" : "activities"}`
+      : null;
+
   if (draftStatus === "error" && !templateChecked) {
-    return state("blocked", "Kyron reported that generation failed.", ["Check the draft in Kyron Studio"]);
+    return state("blocked", "Kyron reported that generation failed.", [
+      failedInKyron ? `${failedInKyron}; open them from the draft page` : "Check the draft in Kyron Studio",
+    ]);
   }
 
   if (draftStatus === "started" && !templateChecked) {
-    return state("generating", "Kyron is generating the lesson.");
+    return failedInKyron
+      ? state("generating", `Kyron is generating the lesson. ${failedInKyron}.`, ["Open the failed activities from the draft page"])
+      : state("generating", "Kyron is generating the lesson.");
   }
 
   return lessonState(lessonRun);

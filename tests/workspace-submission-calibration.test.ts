@@ -65,6 +65,7 @@ const workspace: DraftWorkspace = {
   status: "editing",
   statusMessage: "",
   sourceText: "",
+  videoFormat: "cpe",
   name: "  Project Planning  ",
   description: " Build a practical project plan. ",
   learningObjective: " Create a project plan. ",

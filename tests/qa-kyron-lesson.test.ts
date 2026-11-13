@@ -109,6 +109,7 @@ import {
   captionText,
   mapKyronLesson,
   parseActivity,
+  readKyronBuildProblems,
   readKyronLessonData,
   readKyronRenderStatus,
   requestKyronRender,
@@ -630,6 +631,29 @@ describe("reading Kyron's render status", () => {
 
       expect(mocks.activityReads).toEqual(everyActivity);
     });
+  });
+});
+
+describe("checking a Kyron build that runs long or failed", () => {
+  it("lists only the activities in error, read in full for the parts that failed", async () => {
+    mocks.render = { "504101": { status: "error", videos: { lecture_video: "error" } } };
+
+    const check = await readKyronBuildProblems(14826);
+
+    expect(check).toMatchObject({
+      collectionStatus: "done",
+      lessonId: 23930,
+      failed: [{ activityId: 504101, name: "Introduction", parts: ["lecture_video"], failedScenes: 0 }],
+    });
+    expect(check.activityCount).toBeGreaterThan(1);
+    expect(typeof check.failed[0].sectionId).toBe("number");
+    expect(mocks.activityReads).toEqual([504101]);
+    expect(mocks.writes).toEqual([]);
+  });
+
+  it("finds nothing when every activity is fine", async () => {
+    await expect(readKyronBuildProblems(14826)).resolves.toMatchObject({ failed: [] });
+    expect(mocks.activityReads).toEqual([]);
   });
 });
 

@@ -39,10 +39,21 @@ describe("finding labels on the draft page", () => {
     expect(findingOutcome(finding({ status: "fixed", decision: accepted, repairAttempts: 1 }))).toBe("Applied");
   });
 
-  it("says when an applied change could not be written", () => {
+  it("says when an applied change could not be written or needs a look", () => {
     expect(
       findingOutcome(finding({ decision: accepted, proposedPatch: null, escalationReason: "The field changed." })),
     ).toBe("Not applied");
+    expect(
+      findingOutcome(
+        finding({ decision: accepted, proposedPatch: null, repairAttempts: 1, escalationReason: "Applied, but not re-checked." }),
+      ),
+    ).toBe("Needs a look");
+  });
+
+  it("does not claim Applied when the change was never written", () => {
+    expect(
+      findingOutcome(finding({ status: "fixed", decision: accepted, repairAttempts: 0, escalationReason: "Not applied: boom" })),
+    ).toBe("Resolved");
   });
 
   it("keeps the automatic-fix labels", () => {

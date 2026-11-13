@@ -32,17 +32,24 @@ type ApplyControls = {
 };
 
 export function WorkspaceQaPanel({
+  applyBlocked = false,
   beforeApply,
   generated = false,
+  onApplyBusyChange,
   onCheckDraft,
   onQaSetupValues,
   onSetupSettled,
   refreshKey,
   workspace,
 }: {
+  // The editor is saving, submitting or drafting a new plan: no Apply now.
+  applyBlocked?: boolean;
   // Saves pending edits before a suggestion is applied, so the server compares
   // against what the person typed and an older copy cannot overwrite the fix.
   beforeApply?: () => Promise<unknown>;
+  // True from an Apply click until its run settles, so the editor can keep the
+  // form still and no autosave overwrites the applied value.
+  onApplyBusyChange?: (busy: boolean) => void;
   // Kyron finished generating the draft.
   generated?: boolean;
   // Re-syncs the draft with Kyron, which starts the lesson check if it was missed.
@@ -117,8 +124,10 @@ export function WorkspaceQaPanel({
               <InlineNotice tone="warning">{state.advanceError} Retrying automatically.</InlineNotice>
             ) : null}
             <SetupCheckSection
+              applyBlocked={applyBlocked}
               beforeApply={beforeApply}
               detail={state.qa.setup}
+              onApplyBusyChange={onApplyBusyChange}
               onChanged={applyQa}
               workspace={workspace}
             />
@@ -133,13 +142,17 @@ export function WorkspaceQaPanel({
 }
 
 function SetupCheckSection({
+  applyBlocked,
   beforeApply,
   detail,
+  onApplyBusyChange,
   onChanged,
   workspace,
 }: {
+  applyBlocked: boolean;
   beforeApply?: () => Promise<unknown>;
   detail: QaRunDetailResponse | null;
+  onApplyBusyChange?: (busy: boolean) => void;
   onChanged: (qa: QaWorkspaceQaResponse) => void;
   workspace: DraftWorkspace;
 }) {
@@ -148,8 +161,18 @@ function SetupCheckSection({
   const [error, setError] = useState<string | null>(null);
   const editable = !workspace.kyronDraftId;
   const active = detail ? isActive(detail) : false;
+  const applyBusy = applyingId !== null || (detail !== null && active && hasPendingSuggestion(detail));
+  const reportApplyBusy = useEffectEvent((busy: boolean) => onApplyBusyChange?.(busy));
+
+  useEffect(() => {
+    reportApplyBusy(applyBusy);
+  }, [applyBusy]);
 
   async function handleApply(findingId: string) {
+    if (applyBlocked) {
+      return;
+    }
+
     setApplyingId(findingId);
     setError(null);
 
@@ -181,7 +204,11 @@ function SetupCheckSection({
       <SectionHeading detail={detail} title="Course setup" />
       {detail ? (
         <RunSummary
-          apply={editable && !active && !starting ? { applyingId, onApply: (id) => void handleApply(id) } : undefined}
+          apply={
+            editable && !active && !starting && !applyBlocked
+              ? { applyingId, onApply: (id) => void handleApply(id) }
+              : undefined
+          }
           detail={detail}
         />
       ) : (
@@ -438,6 +465,14 @@ function FindingRow({
 
 function isActive(detail: QaRunDetailResponse): boolean {
   return detail.pendingStepCount > 0 || ACTIVE_STAGES.has(detail.run.stage);
+}
+
+// A suggestion a person applied that the run is still writing or checking.
+function hasPendingSuggestion(detail: QaRunDetailResponse): boolean {
+  return detail.run.findings.some(
+    (finding) =>
+      finding.decision?.outcome === "accepted" && (finding.status === "accepted" || finding.status === "open"),
+  );
 }
 
 function severityRank(finding: QaFinding): number {

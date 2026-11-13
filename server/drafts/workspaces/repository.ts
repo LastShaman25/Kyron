@@ -18,6 +18,7 @@ import type {
   Duration,
   KyronDestination,
   UpdateDraftWorkspaceRequest,
+  VideoFormat,
 } from "@/types/api";
 
 type DraftWorkspaceRow = {
@@ -31,6 +32,7 @@ type DraftWorkspaceRow = {
   audience: string;
   asset_type: AssetType;
   duration_seconds: Duration;
+  video_format: VideoFormat;
   kyron_draft_id: string | number | null;
   kyron_asset_folder_id: string | number | null;
   kyron_asset_folder_path: unknown;
@@ -136,6 +138,7 @@ export async function updateDraftWorkspace(
           ${input.duration ?? null}::INTEGER,
           duration_seconds
         ),
+        video_format = COALESCE(${input.videoFormat ?? null}::TEXT, video_format),
         record_updated_at = NOW()
       WHERE id = ${id}
         AND created_by_id = ${userId}
@@ -396,6 +399,7 @@ function toDraftWorkspace(row: DraftWorkspaceRow): DraftWorkspace {
     audience: row.audience,
     assetType: row.asset_type,
     duration: Number(row.duration_seconds) as Duration,
+    videoFormat: row.video_format === "stevens" ? "stevens" : "cpe",
     kyronDraftId: toNullableNumber(row.kyron_draft_id),
     kyronDestination: {
       folderId: toNullableNumber(row.kyron_asset_folder_id),

@@ -114,6 +114,35 @@ export type Draft = {
   editorUrl: string;
   createdAt: string;
   updatedAt: string;
+  // How Kyron's build is going, from the app's own checks. Only on a single
+  // draft's status response, and only while Kyron is building or failed.
+  generation?: DraftGeneration;
+};
+
+// What a read-only check of a Kyron build found.
+export type KyronBuildCheck = {
+  checkedAt: string;
+  // Kyron MCP's view of the collection: started, done or error.
+  collectionStatus: string;
+  lessonId: number;
+  activityCount: number;
+  // Activities whose status shows an error, with the video parts that failed.
+  failed: Array<{
+    activityId: number;
+    sectionId: number | null;
+    name: string;
+    parts: string[];
+    failedScenes: number;
+  }>;
+};
+
+export type DraftGeneration = {
+  // Building far longer than Kyron's usual 5-15 minutes with no progress.
+  stalled: boolean;
+  stallLimitMinutes: number;
+  minutesSinceProgress: number;
+  // The last read-only check of the build, or null before the first.
+  check: KyronBuildCheck | null;
 };
 
 export type ManagedDraft = Draft & {
@@ -134,6 +163,7 @@ export type DraftWorkspace = CourseSetup & {
   status: DraftWorkspaceStatus;
   statusMessage: string;
   sourceText: string;
+  videoFormat: VideoFormat;
   kyronDraftId: number | null;
   submittedAt: string | null;
   kyronDestination: KyronDestination;
@@ -196,8 +226,14 @@ export type DraftWorkspaceSummary = Pick<
 export type UpdateDraftWorkspaceRequest = Partial<
   CourseSetup & {
     sourceText: string;
+    videoFormat: VideoFormat;
   }
 >;
+
+// The brand template for a draft's videos: background, opening and closing page.
+export const VIDEO_FORMATS = ["cpe", "stevens"] as const;
+export type VideoFormat = (typeof VIDEO_FORMATS)[number];
+export const VIDEO_FORMAT_LABELS: Record<VideoFormat, string> = { cpe: "CPE", stevens: "Stevens" };
 
 export type UpdateKyronDestinationRequest = {
   destination: KyronDestination;
@@ -340,6 +376,8 @@ export type CreateDraftBatchRequest = {
   name: string;
   sourceFileIds: string[];
   kyronDestination?: KyronDestination;
+  // Applied to every workspace in the batch; each can change it later.
+  videoFormat?: VideoFormat;
 };
 
 export type GenerateDraftBatchRequest = {
@@ -508,6 +546,10 @@ export type KyronContentActivity = {
   type: string;
   typeLabel: string;
   sectionId: number | null;
+  // Kyron's status for the activity ("ok", "error", …), and the video parts
+  // whose render or scenes failed.
+  kyronStatus: string | null;
+  failedVideoParts: string[];
   fields: KyronContentField[];
   scenes: KyronContentScene[];
   options: Array<{ id: string; text: string; correct: boolean }>;

@@ -104,10 +104,21 @@ export async function getWorkspaceCostUsd(workspaceId: string): Promise<number> 
   return Number(rows[0]?.cost ?? 0);
 }
 
-export async function getDraftStatus(kyronDraftId: number): Promise<string | null> {
+// Kyron's status for the draft, and how many activities the last read-only
+// build check found in error.
+export async function getDraftBuildState(
+  kyronDraftId: number,
+): Promise<{ status: string | null; failedActivities: number }> {
   const rows = (await getDatabase()`
-    SELECT status FROM drafts WHERE kyron_draft_id = ${kyronDraftId}
-  `) as Array<{ status: string }>;
+    SELECT
+      status,
+      CASE
+        WHEN JSONB_TYPEOF(kyron_problems -> 'failed') = 'array' THEN JSONB_ARRAY_LENGTH(kyron_problems -> 'failed')
+        ELSE 0
+      END AS failed_activities
+    FROM drafts
+    WHERE kyron_draft_id = ${kyronDraftId}
+  `) as Array<{ status: string; failed_activities: number | string }>;
 
-  return rows[0]?.status ?? null;
+  return { status: rows[0]?.status ?? null, failedActivities: Number(rows[0]?.failed_activities ?? 0) };
 }

@@ -14,6 +14,7 @@ import { PromptComposer } from "@/features/drafts/workspaces/components/prompt-c
 import { usePromptFiles } from "@/features/drafts/workspaces/hooks/use-prompt-files";
 import { linkPromptFiles } from "@/features/drafts/workspaces/prompt-files";
 import { cn } from "@/lib/utils";
+import type { VideoFormat } from "@/types/api";
 
 type StartPhase = "idle" | "creating" | "saving" | "linking" | "opening";
 
@@ -38,6 +39,7 @@ export function NewDraftWorkspace() {
   // Kept after a failed step, so trying again does not create a second draft.
   const workspaceIdRef = useRef<string | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>("cpe");
   const [phase, setPhase] = useState<StartPhase>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const promptFiles = usePromptFiles();
@@ -67,7 +69,7 @@ export function NewDraftWorkspace() {
       workspaceIdRef.current = workspaceId;
 
       setPhase("saving");
-      await updateDraftWorkspace(workspaceId, { sourceText: prompt.trim() });
+      await updateDraftWorkspace(workspaceId, { sourceText: prompt.trim(), videoFormat });
 
       if (promptFiles.readyFiles.length > 0 || retrying) {
         setPhase("linking");
@@ -109,8 +111,10 @@ export function NewDraftWorkspace() {
           onRemoveFile={promptFiles.remove}
           onRetryFile={(key) => void promptFiles.retry(key)}
           onSubmit={() => void handleStart()}
+          onVideoFormatChange={setVideoFormat}
           textareaRef={textareaRef}
           value={prompt}
+          videoFormat={videoFormat}
         />
         <p aria-live="polite" className="min-h-5 px-1 text-sm text-muted-foreground">
           {busy ? PHASE_LABELS[phase as Exclude<StartPhase, "idle">] : (promptFiles.notice ?? "")}

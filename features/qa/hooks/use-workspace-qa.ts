@@ -23,10 +23,15 @@ export function useWorkspaceQa(
   const [state, setState] = useState<WorkspaceQaState>({ status: "loading" });
   const [cycle, setCycle] = useState(0);
   const onSetupSettledRef = useRef(onSetupSettled);
+  const stateRef = useRef(state);
 
   useEffect(() => {
     onSetupSettledRef.current = onSetupSettled;
   }, [onSetupSettled]);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,8 +72,25 @@ export function useWorkspaceQa(
         setState({ status: "ready", qa, advanceError: null });
         await advanceActiveRuns(qa);
       } catch (error) {
-        if (!signal.aborted) {
-          setState({ status: "error", message: messageFromError(error, "Quality checks could not be loaded.") });
+        if (signal.aborted) {
+          return;
+        }
+
+        const message = messageFromError(error, "Quality checks could not be loaded.");
+        const reloading = stateRef.current.status === "ready";
+
+        // A failed reload keeps what is shown (and anything typed into it) and
+        // tries again; only a failed first load replaces the panel with the error.
+        setState((current) =>
+          current.status === "ready" ? { ...current, advanceError: message } : { status: "error", message },
+        );
+
+        if (reloading) {
+          await wait(RETRY_DELAY_MS, signal);
+
+          if (!signal.aborted) {
+            setCycle((current) => current + 1);
+          }
         }
       }
     }

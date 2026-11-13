@@ -3,7 +3,7 @@ import "server-only";
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
 import { withKyronReader } from "@/server/kyron-mcp/service";
 import { asRecord, readString, readStrings } from "@/server/qa/evaluators/parsing";
-import { mapKyronActivity, parseActivity, VOCABULARY_ACTIVITY_ID } from "@/server/qa/kyron-lesson";
+import { failedParts, mapKyronActivity, parseActivity, VOCABULARY_ACTIVITY_ID } from "@/server/qa/kyron-lesson";
 import { fieldKey } from "@/server/qa/revision-agent";
 import { activityFieldPaths } from "@/server/qa/snapshot";
 import type {
@@ -200,6 +200,8 @@ function mapActivity(record: unknown): KyronContentActivity {
     type: activity.type,
     typeLabel: label(activity.type) ?? "Activity",
     sectionId: readId(raw.lesson_section_id),
+    kyronStatus: readString(raw, "status") ?? null,
+    failedVideoParts: failedParts(raw).parts,
     fields: fields.filter((item): item is KyronContentField => item !== null),
     scenes: activity.scenes.map((scene): KyronContentScene => ({
       id: scene.id,

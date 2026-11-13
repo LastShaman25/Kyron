@@ -104,7 +104,11 @@ export function getAccessCodes(): AccessCodes {
 
 export function getKyronMcpEnv(): KyronMcpEnv {
   const appBaseUrl = getAppBaseUrl();
-  const configuredClientId = readClientIdUrl();
+  const configuredClientId = deployedSiteSetting(
+    readClientIdUrl(),
+    (clientId) => new URL(clientId).host === new URL(appBaseUrl).host,
+    "KYRON_OAUTH_CLIENT_ID points at a client file on another site; the deployed site uses its own.",
+  );
   // On an https deployment the app hosts its own client file, so only
   // local development needs KYRON_OAUTH_CLIENT_ID (a file hosted elsewhere).
   const selfHostedClientId = appBaseUrl.startsWith("https://")
@@ -132,11 +136,45 @@ export function getKyronMcpEnv(): KyronMcpEnv {
 // domain, else localhost.
 export function getAppBaseUrl(): string {
   const vercelDomain = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
-  const value =
-    process.env.APP_BASE_URL?.trim() ||
-    (vercelDomain ? `https://${vercelDomain}` : "http://localhost:3000");
+  const configured = deployedSiteSetting(
+    process.env.APP_BASE_URL?.trim() || null,
+    (value) => !LOCAL_HOSTNAMES.has(hostnameOf(value)),
+    "APP_BASE_URL points at localhost; the deployed site uses its Vercel address.",
+  );
+  const value = configured || (vercelDomain ? `https://${vercelDomain}` : "http://localhost:3000");
 
   return value.replace(/\/+$/, "");
+}
+
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const warnedSettings = new Set<string>();
+
+// Settings copied from local development would send Kyron's sign-in back to
+// the developer's machine. On a Vercel deployment such a value is ignored,
+// with one warning in the logs; elsewhere it is used as given.
+function deployedSiteSetting(
+  value: string | null,
+  suitsDeployedSite: (value: string) => boolean,
+  warning: string,
+): string | null {
+  if (!value || process.env.VERCEL !== "1" || suitsDeployedSite(value)) {
+    return value;
+  }
+
+  if (!warnedSettings.has(warning)) {
+    warnedSettings.add(warning);
+    console.warn(warning);
+  }
+
+  return null;
+}
+
+function hostnameOf(value: string): string {
+  try {
+    return new URL(value).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 // The client ID Kyron uses when the app serves its own client file.

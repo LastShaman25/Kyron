@@ -56,6 +56,7 @@ const workspace: DraftWorkspace = {
   status: "editing",
   statusMessage: "",
   sourceText: "Create a planning course.",
+  videoFormat: "cpe",
   kyronDraftId: null,
   submittedAt: null,
   kyronDestination: { folderId: null, path: [] },

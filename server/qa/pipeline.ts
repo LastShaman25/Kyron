@@ -243,7 +243,8 @@ async function executeStep(run: StoredQaRun, step: QaStep): Promise<StepResult> 
   const source = await resolveContentSource(run.source, lesson);
 
   if (usesModel(step) && totalTokens(run.usage) >= run.tokenBudget) {
-    return blocked(
+    return stopRun(
+      run,
       `The run reached its token budget (${run.tokenBudget.toLocaleString()} tokens). Raise QA_RUN_TOKEN_BUDGET or re-run.`,
     );
   }
@@ -251,7 +252,7 @@ async function executeStep(run: StoredQaRun, step: QaStep): Promise<StepResult> 
   const overBudget = usesModel(step) && run.workspaceId ? await courseBudgetProblem(run.workspaceId) : null;
 
   if (overBudget) {
-    return blocked(overBudget);
+    return stopRun(run, overBudget);
   }
 
   switch (step.kind) {
@@ -567,10 +568,12 @@ async function reviseStep(
   }
 
   for (const finding of ready) {
-    const reason = outcomes.get(finding.id)?.escalationReason;
+    const outcome = outcomes.get(finding.id);
 
-    if (reason) {
-      messages.push({ level: "warn", message: `Escalated ${describeFinding(finding)}: ${reason}` });
+    if (outcome?.escalationReason) {
+      const label = outcome.status === "escalated" ? "Escalated" : "Did not apply the suggestion for";
+
+      messages.push({ level: "warn", message: `${label} ${describeFinding(finding)}: ${outcome.escalationReason}` });
     }
   }
 
@@ -985,7 +988,7 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown): StepResult
   const configuration = configurationProblem(original);
 
   if (configuration) {
-    const stop = blocked(configuration);
+    const stop = stopRun(run, configuration);
 
     // Refused before Kyron took the request (not connected, rendering off):
     // there is no render to wait for, so the marker goes too.
@@ -1114,8 +1117,58 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown): StepResult
     case "media_check":
       return mediaFailed(videoCheckFailed(message));
     default:
-      return blocked(`${describeStep(step)} failed: ${message}`);
+      return stopRun(run, `${describeStep(step)} failed: ${message}`);
   }
+}
+
+// A suggestion a person applied, still being written or checked.
+function isPendingSuggestion(finding: QaFinding): boolean {
+  return (
+    !isBlocking(finding) &&
+    finding.decision?.outcome === "accepted" &&
+    (finding.status === "accepted" || finding.status === "open")
+  );
+}
+
+// Stops a run that cannot go on. When the only work left is a suggestion a
+// person applied to a course setup, the run finishes with its earlier outcome
+// and the suggestion is marked, so a suggestion never blocks submission.
+function stopRun(run: StoredQaRun, message: string): StepResult {
+  const suggestionOnly =
+    run.target === "course_setup" &&
+    !run.findings.some(isUnresolvedBlocking) &&
+    run.findings.some(isPendingSuggestion);
+
+  if (!suggestionOnly) {
+    return blocked(message);
+  }
+
+  return {
+    next: [{ kind: "finalize" }],
+    update: (current) =>
+      appendEvent(
+        {
+          ...updateFindings(
+            current,
+            current.findings.filter(isPendingSuggestion).map((finding) => finding.id),
+            (finding) => {
+              if (finding.status === "accepted") {
+                return { ...finding, status: "open", escalationReason: `Not applied: ${message}` };
+              }
+
+              // Written but not re-checked. A change the verifier undid has no
+              // patch left and keeps its own note.
+              return finding.proposedPatch
+                ? { ...finding, proposedPatch: null, escalationReason: `Applied, but not re-checked: ${message}` }
+                : finding;
+            },
+          ),
+          pendingSteps: [{ kind: "finalize" }],
+        },
+        "warn",
+        `Stopped working on the applied suggestion: ${message}`,
+      ),
+  };
 }
 
 function applyStepResult(run: StoredQaRun, result: StepResult): StoredQaRun {

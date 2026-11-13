@@ -13,9 +13,12 @@ import { PageHeader } from "@/components/ui/page-header";
 import { createBatch } from "@/features/batches/api";
 import { BatchSourcePicker } from "@/features/batches/components/batch-source-picker";
 import { KyronDestinationField } from "@/features/drafts/workspaces/components/kyron-destination-field";
-import type {
-  KyronDestination,
-  SourceFileListItem,
+import {
+  type KyronDestination,
+  type SourceFileListItem,
+  VIDEO_FORMAT_LABELS,
+  VIDEO_FORMATS,
+  type VideoFormat,
 } from "@/types/api";
 
 const TOP_LEVEL_LIBRARY: KyronDestination = {
@@ -35,6 +38,7 @@ export function NewBatchPage() {
   const [selectedSources, setSelectedSources] = useState<SourceFileListItem[]>(
     [],
   );
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>("cpe");
   const selectedSourceIds = selectedSources.map((file) => file.id);
   const canCreate = Boolean(batchName.trim() && selectedSources.length > 0);
 
@@ -50,6 +54,7 @@ export function NewBatchPage() {
         name: batchName,
         sourceFileIds: selectedSourceIds,
         kyronDestination,
+        videoFormat,
       });
       router.push(`/batches/${batch.id}`);
     } catch (createError) {
@@ -180,6 +185,25 @@ export function NewBatchPage() {
             label="Default Kyron destination"
             onChange={setKyronDestination}
           />
+
+          <label className="grid gap-1.5 text-sm font-medium" htmlFor="batchVideoFormat">
+            Video format
+            <select
+              className="h-10 w-full rounded-lg border border-input bg-card px-3.5 text-sm font-normal shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20"
+              id="batchVideoFormat"
+              onChange={(event) => setVideoFormat(event.currentTarget.value as VideoFormat)}
+              value={videoFormat}
+            >
+              {VIDEO_FORMATS.map((format) => (
+                <option key={format} value={format}>
+                  {VIDEO_FORMAT_LABELS[format]}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs font-normal text-muted-foreground">
+              Used for every workspace in the batch. You can change it on each plan later.
+            </span>
+          </label>
 
           <CreationFlow selectedCount={selectedSources.length} />
         </div>

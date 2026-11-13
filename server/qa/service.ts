@@ -317,6 +317,13 @@ export async function applySetupSuggestion(
   }
 
   const patch = requireApplicablePatch(run, finding);
+  // Applying needs a verify and a re-check; without budget the run would stop.
+  const overBudget = await renderBudgetProblem(run);
+
+  if (overBudget) {
+    throw new QaConflictError(`${overBudget} The suggestion was not applied.`);
+  }
+
   const source = await resolveContentSource(run.source, lesson);
   const current = await source.readField(lesson, patch.activityId ?? "", patch.fieldPath);
 

@@ -28,9 +28,17 @@ export function ActivityCard({
           <span className="text-muted-foreground">{index + 1}.</span>
           {activity.name || "Untitled activity"}
           <Badge variant="outline">{activity.typeLabel}</Badge>
+          {activity.kyronStatus && activity.kyronStatus !== "ok" ? (
+            <Badge variant={/fail|error/i.test(activity.kyronStatus) ? "destructive" : "neutral"}>
+              Kyron: {activity.kyronStatus}
+            </Badge>
+          ) : null}
         </CardTitle>
         <CardDescription>
           Activity {activity.id} · {activity.scenes.length} scene{activity.scenes.length === 1 ? "" : "s"}
+          {activity.failedVideoParts.length > 0
+            ? ` · failed: ${activity.failedVideoParts.map((part) => part.replace(/_/g, " ")).join(", ")}`
+            : ""}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

@@ -19,6 +19,7 @@ import {
   COURSE_FIELD_LIMITS,
   DURATIONS,
   type UpdateDraftWorkspaceRequest,
+  VIDEO_FORMATS,
 } from "@/types/api";
 
 export const runtime = "nodejs";
@@ -233,6 +234,14 @@ function parseWorkspaceUpdate(value: unknown): {
       errors.duration = ["Unsupported duration."];
     } else {
       data.duration = input.duration as UpdateDraftWorkspaceRequest["duration"];
+    }
+  }
+
+  if ("videoFormat" in input) {
+    if (!VIDEO_FORMATS.includes(input.videoFormat as never)) {
+      errors.videoFormat = ["Choose the CPE or the Stevens video format."];
+    } else {
+      data.videoFormat = input.videoFormat as UpdateDraftWorkspaceRequest["videoFormat"];
     }
   }
 

@@ -16,10 +16,12 @@ import {
   parsePageRequest,
 } from "@/server/http/pagination";
 import { parseKyronDestination } from "@/server/kyron/destination";
-import type {
-  CreateDraftBatchRequest,
-  DraftBatchListResponse,
-  DraftBatchResponse,
+import {
+  type CreateDraftBatchRequest,
+  type DraftBatchListResponse,
+  type DraftBatchResponse,
+  VIDEO_FORMATS,
+  type VideoFormat,
 } from "@/types/api";
 
 export const runtime = "nodejs";
@@ -62,6 +64,7 @@ export async function POST(request: NextRequest) {
         parsed.input.name,
         parsed.input.sourceFileIds,
         parsed.input.kyronDestination ?? { folderId: null, path: [] },
+        parsed.input.videoFormat ?? "cpe",
       ),
     } satisfies DraftBatchResponse;
 
@@ -119,6 +122,10 @@ function parseCreateBatchRequest(
     errors.kyronDestination = parsedDestination.errors;
   }
 
+  if ("videoFormat" in input && !VIDEO_FORMATS.includes(input.videoFormat as never)) {
+    errors.videoFormat = ["Choose the CPE or the Stevens video format."];
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors };
   }
@@ -131,6 +138,7 @@ function parseCreateBatchRequest(
         "destination" in parsedDestination
           ? parsedDestination.destination
           : undefined,
+      videoFormat: "videoFormat" in input ? (input.videoFormat as VideoFormat) : undefined,
     },
   };
 }

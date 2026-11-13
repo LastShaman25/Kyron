@@ -141,6 +141,7 @@ function toUpdateRequest(
     audience: workspace.audience,
     assetType: workspace.assetType,
     duration: workspace.duration,
+    videoFormat: workspace.videoFormat,
   };
 }
 

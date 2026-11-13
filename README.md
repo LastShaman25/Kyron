@@ -130,8 +130,8 @@ On Vercel, `vercel.json` runs the same tick every minute as a Cron job
 (`GET /api/qa/driver`, authenticated with `CRON_SECRET`). Per-minute Cron jobs
 need a Vercel Pro plan; Hobby allows one run a day.
 
-The QA, content-version, log, production-job, defect and Kyron sign-in tables
-are migrations `100`–`128`. On a database shared with
+The QA, content-version, log, production-job, defect and Kyron sign-in tables,
+Kyron build checks and the video format are migrations `100`–`130`. On a database shared with
 other branches, apply only those files instead of `npm run db:migrate`, which
 re-runs every migration:
 

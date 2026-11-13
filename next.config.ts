@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
     "/api/source-files/\\[id\\]/extract": [
       "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
     ],
+    // The CPE and Stevens video pages and the font for course titles.
+    "/api/**/*": ["./assets/video-formats/**/*"],
   },
 };
 

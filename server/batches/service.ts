@@ -33,6 +33,7 @@ import type {
   DraftBatch,
   KyronDestination,
   UpdateDraftWorkspaceRequest,
+  VideoFormat,
 } from "@/types/api";
 
 const MAX_BATCH_WORKSPACES = 20;
@@ -45,6 +46,7 @@ export async function createCurrentUserBatch(
   name: string,
   sourceFileIds: string[],
   destination: KyronDestination,
+  videoFormat: VideoFormat = "cpe",
 ): Promise<DraftBatch> {
   const user = await getCurrentUser();
   const normalizedName = name.trim();
@@ -86,6 +88,7 @@ export async function createCurrentUserBatch(
       sourceFileId,
     })),
     destination,
+    videoFormat,
   );
 
   const batch = await getBatchById(batchId, user.id);

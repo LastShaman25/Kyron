@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
 import { withKyronReader, withKyronWriter } from "@/server/kyron-mcp/service";
 import type { KyronToolReader } from "@/server/kyron-mcp/types";
-import type { QaActivity, QaActivityType, QaLessonContent, QaQuestion, QaScene } from "@/types/api";
+import type { KyronBuildCheck, QaActivity, QaActivityType, QaLessonContent, QaQuestion, QaScene } from "@/types/api";
 
 import { ContentConflictError, RenderNotSentError } from "./content-errors";
 import { MAX_FIELD_LENGTH, readActivityField, readLessonField, replaceOnce } from "./snapshot";
@@ -304,6 +304,64 @@ export async function readKyronFailedVideos(draftId: number): Promise<number[]> 
       .filter((activity) => isFailedStatus(activity.status))
       .map((activity) => activity.id);
   });
+}
+
+// A read-only look at a Kyron build that is taking too long or failed: the
+// activities whose status shows an error, read in full for the video parts and
+// scenes that failed. Reads only; nothing is sent to Kyron.
+export async function readKyronBuildProblems(draftId: number): Promise<KyronBuildCheck> {
+  return withKyronReader(async (read) => {
+    const { lessonId, status } = await readCollection(read, draftId);
+    const { activities } = await listActivities(read, lessonId);
+    const failed: KyronBuildCheck["failed"] = [];
+
+    for (const activity of activities.filter((candidate) => isFailedStatus(candidate.status))) {
+      const record = asRecord(await read("get_lesson_activity", { id: activity.id }));
+
+      failed.push({
+        activityId: activity.id,
+        sectionId: activity.sectionId ?? null,
+        name: activity.name,
+        ...failedParts(record),
+      });
+    }
+
+    return {
+      checkedAt: new Date().toISOString(),
+      collectionStatus: status,
+      lessonId,
+      activityCount: activities.length,
+      failed,
+    };
+  });
+}
+
+// The video parts whose render failed, and how many scenes failed to generate.
+export function failedParts(record: Record<string, unknown> | null): { parts: string[]; failedScenes: number } {
+  const parts: string[] = [];
+  let failedScenes = 0;
+
+  for (const field of VIDEO_FIELDS) {
+    const part = asRecord(record?.[field]);
+
+    if (!part) {
+      continue;
+    }
+
+    const scenes = (Array.isArray(part.scenes) ? part.scenes : []).map(asRecord);
+    const sceneFailures = scenes.filter(
+      (scene) =>
+        isFailedStatus(readText(scene?.scene_generation_status)) || isFailedStatus(readText(scene?.scene_preview_status)),
+    ).length;
+
+    failedScenes += sceneFailures;
+
+    if (isFailedStatus(readText(part.video_status)) || sceneFailures > 0) {
+      parts.push(field);
+    }
+  }
+
+  return { parts, failedScenes };
 }
 
 // inProgress is false when the render only waits on videos that still show
@@ -783,7 +841,7 @@ function parseSections(value: unknown): KyronSection[] {
   });
 }
 
-type ListedActivity = { id: number; name: string; status: string | null };
+type ListedActivity = { id: number; name: string; status: string | null; sectionId?: number };
 
 // The lesson's topics in order and their activities as listed (id, name and
 // status, without content), one call per topic.
@@ -801,7 +859,11 @@ async function listActivities(
       await read("list_lesson_activities", { lesson_id: lessonId, lesson_section_id: section.id }),
     );
 
-    activities.push(...listed.slice(0, MAX_ACTIVITIES - activities.length));
+    activities.push(
+      ...listed
+        .slice(0, MAX_ACTIVITIES - activities.length)
+        .map((activity) => ({ ...activity, sectionId: section.id })),
+    );
   }
 
   return { sections, activities };

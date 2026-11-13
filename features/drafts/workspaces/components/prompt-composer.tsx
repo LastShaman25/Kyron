@@ -12,7 +12,7 @@ import {
   type PromptFile,
 } from "@/features/drafts/workspaces/prompt-files";
 import { cn } from "@/lib/utils";
-import { COURSE_BRIEF_MAX_LENGTH } from "@/types/api";
+import { COURSE_BRIEF_MAX_LENGTH, VIDEO_FORMAT_LABELS, VIDEO_FORMATS, type VideoFormat } from "@/types/api";
 
 const MAX_TEXTAREA_HEIGHT = 360;
 
@@ -32,8 +32,10 @@ export function PromptComposer({
   onRemoveFile,
   onRetryFile,
   onSubmit,
+  onVideoFormatChange,
   textareaRef,
   value,
+  videoFormat,
 }: {
   // Why sending is not possible yet, shown beside the button.
   blockedReason: string | null;
@@ -47,8 +49,10 @@ export function PromptComposer({
   onRemoveFile: (key: string) => void;
   onRetryFile: (key: string) => void;
   onSubmit: () => void;
+  onVideoFormatChange: (format: VideoFormat) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   value: string;
+  videoFormat: VideoFormat;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const kyronFileKey = kyronAttachmentOf(files)?.key ?? null;
@@ -149,6 +153,7 @@ export function PromptComposer({
           <Paperclip aria-hidden="true" />
           {filesFull ? `${MAX_PROMPT_FILES} files added` : "Add files"}
         </Button>
+        <VideoFormatToggle disabled={busy} onChange={onVideoFormatChange} value={videoFormat} />
         <div className="ml-auto flex min-w-0 items-center gap-3">
           <span
             className={cn("text-right text-xs text-muted-foreground", !blockedReason && "sr-only sm:not-sr-only")}
@@ -179,6 +184,38 @@ export function PromptComposer({
         </div>
       ) : null}
     </form>
+  );
+}
+
+// The brand template for the course's videos; it can also be changed on the
+// plan page.
+function VideoFormatToggle({
+  disabled,
+  onChange,
+  value,
+}: {
+  disabled: boolean;
+  onChange: (format: VideoFormat) => void;
+  value: VideoFormat;
+}) {
+  return (
+    <div aria-label="Video format" className="flex items-center gap-1 rounded-lg bg-muted/60 p-0.5" role="group">
+      {VIDEO_FORMATS.map((format) => (
+        <button
+          aria-pressed={value === format}
+          className={cn(
+            "h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/25 disabled:opacity-60",
+            value === format && "bg-card text-foreground shadow-xs",
+          )}
+          disabled={disabled}
+          key={format}
+          onClick={() => onChange(format)}
+          type="button"
+        >
+          {VIDEO_FORMAT_LABELS[format]}
+        </button>
+      ))}
+    </div>
   );
 }
 
