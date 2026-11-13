@@ -6,7 +6,6 @@ import {
   createSignInAttemptLimiter,
   resolveAccessCode,
 } from "@/server/identity/access-codes";
-import { isLocalhostHostname } from "@/server/identity/auth-config";
 import {
   createSessionToken,
   SESSION_LIFETIME_SECONDS,
@@ -95,15 +94,5 @@ describe("session tokens", () => {
     await expect(
       verifySessionToken(token, secret, now + SESSION_LIFETIME_SECONDS * 1000),
     ).resolves.toBeNull();
-  });
-});
-
-describe("localhost guard", () => {
-  it("accepts only loopback hostnames", () => {
-    expect(isLocalhostHostname("localhost")).toBe(true);
-    expect(isLocalhostHostname("127.0.0.1")).toBe(true);
-    expect(isLocalhostHostname("[::1]")).toBe(true);
-    expect(isLocalhostHostname("kyron-launcher.vercel.app")).toBe(false);
-    expect(isLocalhostHostname("localhost.example.com")).toBe(false);
   });
 });

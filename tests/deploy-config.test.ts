@@ -2,30 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { accessCodesAllowedOn, MIN_REMOTE_ACCESS_CODE_LENGTH } from "@/server/identity/auth-config";
 import { getAppBaseUrl, getKyronMcpEnv } from "@/server/env";
 
 const ENV_NAMES = ["APP_BASE_URL", "VERCEL_PROJECT_PRODUCTION_URL", "KYRON_OAUTH_CLIENT_ID"] as const;
-const long = "x".repeat(MIN_REMOTE_ACCESS_CODE_LENGTH);
 
 afterEach(() => {
   ENV_NAMES.forEach((name) => delete process.env[name]);
-});
-
-describe("access codes on the deployed site", () => {
-  it("lets short local codes work only on localhost", () => {
-    const codes = { admin: "CPEAdmin", developer: "CPETest" };
-
-    expect(accessCodesAllowedOn("localhost", codes)).toBe(true);
-    expect(accessCodesAllowedOn("127.0.0.1", codes)).toBe(true);
-    expect(accessCodesAllowedOn("course-studio.vercel.app", codes)).toBe(false);
-  });
-
-  it("allows any host once both codes are long enough", () => {
-    expect(accessCodesAllowedOn("course-studio.vercel.app", { admin: long, developer: long })).toBe(true);
-    expect(accessCodesAllowedOn("course-studio.vercel.app", { admin: long, developer: "short" })).toBe(false);
-    expect(accessCodesAllowedOn("course-studio.vercel.app", { admin: long })).toBe(false);
-  });
 });
 
 describe("app address and Kyron client file", () => {

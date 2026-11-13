@@ -56,10 +56,11 @@ Files linked to active workspaces cannot be deleted.
 
 The app accepts two preset codes, `ACCESS_CODE_ADMIN` and
 `ACCESS_CODE_DEVELOPER`; a signed cookie (`SESSION_SECRET`) keeps the session.
-Short codes only work on `localhost`; any other host needs both codes to be at
-least 24 characters. The admin can manage the Kyron connection. The developer
-uses the product as a normal user. Each code has its own drafts, sources, and
-batches. There is no other sign-in (Clerk was removed).
+The two codes must differ; there is no length rule, so short codes also work on
+the deployed site during internal development. A real user sign-in replaces
+the codes before delivery. The admin can manage the Kyron connection. The
+developer uses the product as a normal user. Each code has its own drafts,
+sources, and batches. There is no other sign-in (Clerk was removed).
 
 ### Kyron MCP connection (development)
 
@@ -148,10 +149,8 @@ The app is entirely Next.js (App Router pages, Route Handlers and `proxy.ts`);
    skips new files), then check that `git status --short` lists nothing new.
    The deploy needs files that start untracked, such as `vercel.json`,
    `app/oauth/` and new migrations.
-1. **Sign-in codes:** set two new, different codes of at least 24 characters,
-   one for the admin and one shared by staff (shorter codes only work on
-   localhost; the deployed site refuses to serve with them). Generate each with
-   `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
+1. **Sign-in codes:** set two different codes, one for the admin and one
+   shared by staff. Any length is accepted during internal development.
 2. **Environment variables:** add to the Vercel project for **Production
    only** (untick Preview and Development, which Vercel's form selects by
    default; otherwise a local pull would bring the production database and
