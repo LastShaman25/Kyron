@@ -349,8 +349,9 @@ function buildHeading(draft: DraftPollingState["draft"]): string | null {
 }
 
 function statusHeading(phase: DraftPollingState["phase"]): string {
+  // QA may still be checking the content and scenes; the step bar says where.
   if (phase === "complete") {
-    return "Ready for review";
+    return "Course built";
   }
 
   if (phase === "generation_error") {

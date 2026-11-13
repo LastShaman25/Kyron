@@ -69,7 +69,7 @@ export function courseSteps({
         : build.state !== "done"
           ? "Check each scene, then approve"
           : lessonRun === undefined
-            ? "Open the review page"
+            ? "Open it to check the content and scenes"
             : "Ready: check the content and scenes",
       href: review,
     },
@@ -98,7 +98,9 @@ export function courseSteps({
 }
 
 // Step 3: Kyron builds the course, then QA checks its content and scene setup
-// and fixes what it can. Done once the approval is open (or given).
+// and fixes what it can. Done once QA has finished and the approval is open,
+// or given. A pending approval alone is not enough: QA can still be working
+// (a person accepted a fix) or have stopped since it was requested.
 function buildStep({
   approval,
   draftStatus,
@@ -115,18 +117,20 @@ function buildStep({
   submitted: boolean;
 }): Pick<CourseStep, "state" | "detail"> {
   if (!submitted) {
-    return { state: "upcoming", detail: "Kyron builds it; QA checks the setup" };
+    return { state: "upcoming", detail: "Kyron builds it; QA checks the scene setup" };
   }
 
-  if (approval) {
+  if (approval?.status === "approved") {
     return { state: "done", detail: "QA checked the content and scenes" };
   }
 
-  if (draftStatus === "error") {
+  // Once QA has checked the course (an approval was requested), Kyron's own
+  // video errors no longer mean the build failed.
+  if (draftStatus === "error" && !approval) {
     return { state: "attention", detail: "Kyron could not build it" };
   }
 
-  if (!generated) {
+  if (!generated && !approval) {
     return { state: "current", detail: "Kyron is building the course" };
   }
 
@@ -135,7 +139,7 @@ function buildStep({
   }
 
   if (qaStopped) {
-    return { state: "attention", detail: "QA stopped; see the review page" };
+    return { state: "attention", detail: "QA stopped; open it to see why" };
   }
 
   if (!lessonRun || ACTIVE_STAGES.has(lessonRun.stage)) {

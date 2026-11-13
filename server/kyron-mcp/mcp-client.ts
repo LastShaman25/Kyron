@@ -202,18 +202,20 @@ export function readToolResultData(name: string, result: CallToolResult): unknow
   }
 }
 
+// NUL characters are dropped after parsing, since JSON text spells them as
+// escapes: the message ends up in run events and the app log.
 function errorMessageFrom(text: string): string {
   try {
     const parsed: unknown = JSON.parse(text);
 
     if (typeof parsed === "object" && parsed !== null && "message" in parsed && typeof parsed.message === "string") {
-      return parsed.message.slice(0, MAX_ERROR_DETAIL_LENGTH);
+      return withoutNulCharacters(parsed.message).slice(0, MAX_ERROR_DETAIL_LENGTH);
     }
   } catch {
     // Plain-text errors are used as they are.
   }
 
-  return text.slice(0, MAX_ERROR_DETAIL_LENGTH) || "no details";
+  return withoutNulCharacters(text).slice(0, MAX_ERROR_DETAIL_LENGTH) || "no details";
 }
 
 function summarizeContentItem(

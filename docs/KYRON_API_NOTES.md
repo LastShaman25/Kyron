@@ -85,8 +85,8 @@ The status also covers Kyron's later work on the draft. After a video render
 in which one video failed (draft 14826, November 11, 2026), it turned from
 `done` to `error` with "Could not start avatar video generation for scene
 611410", while Kyron MCP's `get_lesson_collection` still reported `done`. Once
-QA has checked a draft's template from Kyron, the launcher keeps the draft as
-`done`, shows Kyron's message as "Template generated. Kyron reports: …", and
+QA has checked a draft's course from Kyron, the launcher keeps the draft as
+`done`, shows Kyron's message as "Course built. Kyron reports: …", and
 reports renders QA requested on the QA run
 (`server/drafts/kyron-drafts/generated-status.ts`).
 

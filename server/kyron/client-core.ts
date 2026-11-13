@@ -1,3 +1,4 @@
+import { withoutNulCharacters } from "@/lib/nul-characters";
 import type { ApiErrorCode } from "@/types/api";
 
 import {
@@ -196,7 +197,8 @@ export function createKyronClient({
     let responseBody: unknown;
 
     try {
-      responseBody = await response.json();
+      // NUL characters are dropped: the database cannot store them.
+      responseBody = withoutNulCharacters((await response.json()) as unknown);
     } catch {
       responseBody = undefined;
     }

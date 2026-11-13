@@ -69,7 +69,7 @@ export function WorkspaceForm({
               Plan the course
             </CardTitle>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              The outcome, audience and length Kyron generates the template from. Review and edit every field.
+              The outcome, audience and length Kyron builds the course from. Review and edit every field.
             </p>
           </div>
         </div>

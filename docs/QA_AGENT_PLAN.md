@@ -25,7 +25,7 @@ Server-side poller ──► Kyron reports "done" ──► generated-lesson che
 Lesson check ──► read through Kyron MCP (scenes, conversations, vocabulary)
              ──► checks ──► revision agent writes safe fixes scene by scene (lock version, read back)
              ──► independent verifier: a fix that adds an error is reverted and escalated
-             ──► re-check ──► awaiting approval: the owner reviews the template and the module report
+             ──► re-check ──► awaiting approval: the owner checks the content, the scenes and the module report
              ──► approved ──► render video in Kyron (QA_KYRON_VIDEO) ──► narration check from captions
              ──► mismatch: fix narration and re-render once ──► review: escalations, human checks, publish (manual)
 ```
@@ -167,15 +167,15 @@ stage from the durable records and logs every change (`production.stage`):
 | Course setup | Setup generated, checked and fixed; waiting for the Kyron draft |
 | Kyron generating | The draft exists; Kyron is generating |
 | Lesson QA | Reading, checking, revising and verifying the lesson |
-| Awaiting approval | QA is done; the owner reviews the template and approves it to render video |
+| Awaiting approval | QA is done; the owner checks the content and scenes and approves them to render video |
 | Video | Rendering in Kyron and checking the narration |
 | Needs review | What a person must do is listed (escalations, human checks, video) |
 | Ready | Script, video and human checks passed; publishing stays manual |
 | Blocked | Kyron failed, configuration missing, or the course budget is spent |
 
 Kyron's draft status also turns "error" (or "started") during later video
-renders. Once QA has checked the template from Kyron, the course counts as
-generated (Kyron's message is kept as "Template generated. Kyron reports: …"),
+renders. Once QA has checked the course from Kyron, the course counts as
+generated (Kyron's message is kept as "Course built. Kyron reports: …"),
 and a failed render QA requested shows on the lesson run ("The render failed;
 run QA again and approve a new render"), not as a failed generation.
 
@@ -202,7 +202,7 @@ README). The app is the only caller; models never get tools.
   keeps the lecture script in step. Never sent: scene or vocabulary deletion,
   any `generate_*` flag (refused by the writer), avatar changes, publishing.
 - **Video format** (CPE or Stevens, chosen per draft): before QA reads a
-  generated template, the app uploads the format's pages and sets the lesson's
+  generated course, the app uploads the format's pages and sets the lesson's
   `custom_background` theme with the template page as the background of every
   scene (`image_signed_id`; Kyron's own logo off), then adds an opening page
   before the Introduction and a closing page after the Conclusion
@@ -228,8 +228,8 @@ saved as a version by "QA verifier", and its findings are escalated.
 
 When QA has finished its own checks and fixes on a generated Kyron lesson, the
 run waits in **Awaiting approval** (`QaRun.renderApproval`): the workspace owner
-opens `/drafts/[id]/review`, reads the template (grouped by topic) and the
-module report, and approves it (`POST /api/qa/runs/[id]/approve-render`). Flagged
+opens `/drafts/[id]/review` ("Check content & scenes"), reads every scene (grouped
+by topic) and the module report, and approves it (`POST /api/qa/runs/[id]/approve-render`). Flagged
 or escalated items do not hide the approval; they are listed for the reviewer.
 The approval is refused if the lesson changed in Kyron since QA checked it (QA
 then checks it again). Only then does the run ask Kyron to render the lesson,
@@ -313,7 +313,7 @@ automatically. CSV/JSON export feeds the testing sets.
 | 5a | One revision agent (`gpt-6-luna`) resolves all open findings per round; the server validates and applies its changes. | Related changes stay consistent, and corrections use a pinned model. |
 | 5b | Every content state is saved as a numbered version with before/after per field. | A full audit trail of what the agents changed and why. |
 | 6 | Missing evidence is NOT_TESTED, never PASS; a run with untested required checks ends **Incomplete**. | A green summary must not hide gaps. |
-| 7 | Video generation starts only after QA finishes and the owner approves the template; at most one re-render per approval; a failed render request is not retried; publishing is not built. | Cost control; the user reviews the template before credits are spent (Nov 11, 2026); `AGENTS.md`. |
+| 7 | Video generation starts only after QA finishes and the owner approves the content and scenes; at most one re-render per approval; a failed render request is not retried; publishing is not built. | Cost control; the user checks the content and scenes before credits are spent (Nov 11, 2026); `AGENTS.md`. |
 | 7a | One durable production job per course, advanced by one scheduler; a server-side poller replaces the open-page dependency. | Courses move without anyone watching a page. |
 | 7b | An independent verifier reviews every applied fix and can undo it. | The agent that wrote a fix does not grade it. |
 | 7c | Kyron writes are controlled by `QA_KYRON_WRITES`: "[QA Test]" drafts only while the harness was validated; `all` since Nov 9, 2026. | Safe testing first, then QA fixes every draft. |
@@ -421,7 +421,7 @@ as NOT_TESTED.
 
 | Stage | Meaning |
 |---|---|
-| Awaiting approval | QA finished; the template waits for the owner's review and approval before any video is rendered. |
+| Awaiting approval | QA finished; the content and scenes wait for the owner's check and approval before any video is rendered. |
 | Passed | Automated checks passed. For lessons, video narration and human checks are still needed. |
 | Verified | Lesson script, video narration and human checks all passed. |
 | Changes proposed | Blocking findings remain, with proposed changes to apply in Kyron Studio. |

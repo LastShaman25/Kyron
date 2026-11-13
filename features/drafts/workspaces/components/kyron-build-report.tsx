@@ -110,7 +110,7 @@ function ReviewTemplateButton({ onStarted, workspaceId }: { onStarted: () => voi
       <div>
         <Button disabled={starting} onClick={() => void handleClick()} size="sm" type="button" variant="outline">
           {starting ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : null}
-          Check content and scenes
+          Start the QA check
         </Button>
       </div>
       {error ? <p className="text-xs">{error}</p> : null}

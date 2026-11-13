@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
+import { jsonWithoutNul, withoutNulCharacters } from "@/lib/nul-characters";
 import { getDatabase } from "@/server/db/client";
 import { pageOffset, type PageRequest, type PageResult } from "@/server/http/pagination";
 import type {
@@ -95,10 +96,10 @@ export async function insertLogEvent(event: NewLogEvent): Promise<void> {
       qa_run_id, workspace_id, kyron_draft_id, duration_ms, data
     )
     VALUES (
-      ${randomUUID()}, ${event.level}, ${event.category}, ${event.event}, ${event.message},
+      ${randomUUID()}, ${event.level}, ${event.category}, ${event.event}, ${withoutNulCharacters(event.message)},
       ${event.actorId}, ${event.actorRole}, ${event.requestId}, ${event.qaRunId},
       ${event.workspaceId}, ${event.kyronDraftId}, ${event.durationMs},
-      ${JSON.stringify(event.data)}::JSONB
+      ${jsonWithoutNul(event.data)}::JSONB
     )
   `;
 }

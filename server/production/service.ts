@@ -237,7 +237,7 @@ function lessonState(run: StoredQaRun | null): ProductionState {
 
   switch (run.stage) {
     case "awaiting_approval":
-      return state("approval", run.stageMessage, ["Review and approve the template to render video"]);
+      return state("approval", run.stageMessage, ["Check the content and scenes, then approve to render video"]);
     case "verified":
       return state("ready", "Script, video and human checks passed.", ["Publish in Kyron when approved (never automatic)"]);
     case "passed":
@@ -248,7 +248,7 @@ function lessonState(run: StoredQaRun | null): ProductionState {
               run.media?.status === "failed"
                 ? "The render failed; run QA again and approve a new render"
                 : run.renderApproval?.renderingOff
-                  ? "Turn on video rendering (QA_KYRON_VIDEO), then approve the template again to render it"
+                  ? "Turn on video rendering (QA_KYRON_VIDEO), then approve again to render it"
                   : "Render and check the video",
             ]),
         ...(humanPending > 0 ? [`Complete ${humanPending} human check(s)`] : []),

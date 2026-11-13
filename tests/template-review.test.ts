@@ -250,17 +250,33 @@ describe("course steps", () => {
   });
 
   it("opens step 4 once QA has finished and the approval is open", () => {
-    const steps = courseSteps({ draftStatus: "done", lessonRun: { stage: "escalated", renderApproval: pendingApproval, media: null }, workspace });
+    const steps = courseSteps({ draftStatus: "done", lessonRun: { stage: "awaiting_approval", renderApproval: pendingApproval, media: null }, workspace });
 
     expect(steps[2]).toMatchObject({ state: "done", detail: "QA checked the content and scenes" });
     expect(steps[3]).toMatchObject({ state: "current", detail: "Ready: check the content and scenes" });
+
+    // Kyron's own video errors do not undo a course QA has checked.
+    expect(courseSteps({ draftStatus: "error", lessonRun: { stage: "awaiting_approval", renderApproval: pendingApproval, media: null }, workspace })[2].state).toBe("done");
+  });
+
+  it("keeps step 3 open while QA works again or stopped with the approval still pending", () => {
+    // A person accepted a fix: QA repairs and re-checks before the approval opens.
+    const repairing = courseSteps({ draftStatus: "done", lessonRun: { stage: "repairing", renderApproval: pendingApproval, media: null }, workspace });
+
+    expect(repairing.map((step) => step.state)).toEqual(["done", "done", "current", "upcoming", "upcoming"]);
+    expect(repairing[2].detail).toBe("QA is checking the content and scene setup");
+
+    const stopped = courseSteps({ draftStatus: "done", lessonRun: { stage: "blocked", renderApproval: pendingApproval, media: null }, workspace });
+
+    expect(stopped[2]).toMatchObject({ state: "attention", detail: "QA stopped; open it to see why" });
+    expect(stopped[3].state).toBe("upcoming");
   });
 
   it("marks step 3 when QA stops before the approval", () => {
     const steps = courseSteps({ draftStatus: "done", lessonRun: { stage: "blocked", renderApproval: null, media: null }, workspace });
 
     expect(steps.map((step) => step.state)).toEqual(["done", "done", "attention", "upcoming", "upcoming"]);
-    expect(steps[2].detail).toBe("QA stopped; see the review page");
+    expect(steps[2].detail).toBe("QA stopped; open it to see why");
   });
 
   it("keeps step 3 at Kyron when Kyron could not build the course", () => {
@@ -273,7 +289,7 @@ describe("course steps", () => {
     const steps = courseSteps({ draftStatus: "done", lessonRun: undefined, workspace });
 
     expect(steps.map((step) => step.state)).toEqual(["done", "done", "done", "current", "upcoming"]);
-    expect(steps[3].detail).toBe("Open the review page");
+    expect(steps[3].detail).toBe("Open it to check the content and scenes");
   });
 
   it("shows rendering as needing attention when it is turned off after approval", () => {
