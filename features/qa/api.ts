@@ -28,6 +28,13 @@ export function startWorkspaceSetupCheck(workspaceId: string) {
   return postJson<QaWorkspaceQaResponse>(`/api/qa/workspaces/${workspaceId}/setup-check`, {});
 }
 
+export function applyWorkspaceSetupSuggestion(workspaceId: string, findingId: string) {
+  return postJson<QaWorkspaceQaResponse>(
+    `/api/qa/workspaces/${workspaceId}/setup-findings/${findingId}/apply`,
+    {},
+  );
+}
+
 export function submitWorkspaceLessonContent(workspaceId: string, packet: unknown) {
   return postJson<QaWorkspaceQaResponse>(`/api/qa/workspaces/${workspaceId}/lesson-content`, {
     packet,

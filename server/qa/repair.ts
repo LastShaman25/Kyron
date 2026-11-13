@@ -83,6 +83,7 @@ export async function applyPatch(
       };
 }
 
-function sameText(left: string | null, right: string): boolean {
+// Equal apart from whitespace, so a re-wrapped field still counts as unchanged.
+export function sameText(left: string | null, right: string): boolean {
   return (left ?? "").replace(/\s+/g, " ").trim() === right.replace(/\s+/g, " ").trim();
 }

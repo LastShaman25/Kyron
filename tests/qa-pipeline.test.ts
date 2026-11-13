@@ -143,12 +143,15 @@ vi.mock("@/server/qa/revision-agent", async (importOriginal) => {
   };
 });
 
+import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import { buildSetupPacket } from "@/server/qa/course-setup-fields";
 import { driveQaRunsUntil, processNextStep, startQaRun } from "@/server/qa/pipeline";
 import * as repository from "@/server/qa/repository";
 import {
+  applySetupSuggestion,
   approveRender,
   assertSetupReadyForSubmission,
+  decideFinding,
   getRunDetail,
   QaConflictError,
   QaSubmissionGateError,
@@ -326,6 +329,123 @@ describe("course-setup QA inside generation", () => {
     expect(run?.events.some((event) => event.message.includes("unresolved quality findings"))).toBe(false);
     // The retry passes the settled check at once.
     await expect(assertSetupReadyForSubmission({ override: true, user, workspace })).resolves.toBeUndefined();
+  });
+});
+
+describe("applying a course-setup suggestion", () => {
+  const SUGGESTED = "Explain how training and test accuracy reveal overfitting.";
+
+  // A finished setup check on ws-1 with one minor objective suggestion.
+  async function checkedSetup(workspace: Partial<DraftWorkspace> = {}) {
+    const setup = fakeSetupSource({ learningObjective: "Classify models as overfit or not." });
+
+    vi.mocked(getDraftWorkspaceById).mockResolvedValue({
+      ...fakeWorkspace("ws-1"),
+      status: "editing",
+      ...workspace,
+    } as DraftWorkspace);
+
+    const run = await runToCompletion(
+      (
+        await startQaRun({
+          createdBy: "Tester",
+          lesson: await saveLesson("ws-1"),
+          snapshot: null,
+          source: "workspace_setup",
+          target: "course_setup",
+        })
+      ).id,
+    );
+
+    return { finding: firstFinding(run), run, setup };
+  }
+
+  it("leaves a minor suggestion for a person and still passes", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    expect(run.stage).toBe("passed");
+    expect(finding).toMatchObject({
+      severity: "minor",
+      status: "open",
+      proposedPatch: { fieldPath: "setup.learningObjective", proposedValue: SUGGESTED },
+    });
+    expect(setup.current().learningObjective).toBe("Classify models as overfit or not.");
+    expect(run.usageByPurpose["qa.revision"]).toBeUndefined();
+  });
+
+  it("applies it from the draft page, then verifies and re-checks the setup", async () => {
+    const { finding, run, setup } = await checkedSetup();
+    const response = await applySetupSuggestion("ws-1", finding.id, user);
+
+    expect(response.setup?.pendingStepCount).toBeGreaterThan(0);
+    expect(firstFinding(response.setup!.run)).toMatchObject({ status: "accepted", decision: { outcome: "accepted" } });
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("passed");
+    expect(firstFinding(finished)).toMatchObject({ status: "fixed", decision: { outcome: "accepted" } });
+    expect(setup.current().learningObjective).toBe(SUGGESTED);
+
+    const [applied] = await versionsOf(finished.lessonId);
+
+    expect(applied).toMatchObject({
+      status: "applied",
+      author: "QA revision agent, approved by a person",
+      changes: [{ fieldPath: "setup.learningObjective", after: SUGGESTED }],
+    });
+  });
+
+  it("refuses when the field changed since the check, leaving the suggestion open", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    setup.edit({ learningObjective: "Describe what overfitting looks like." });
+
+    await expect(applySetupSuggestion("ws-1", finding.id, user)).rejects.toThrow(/changed since QA checked it/);
+
+    const after = await repository.getRun(run.id);
+
+    expect(after).toMatchObject({ stage: "passed", pendingSteps: [] });
+    expect(firstFinding(after!)).toMatchObject({ status: "open" });
+    expect(setup.current().learningObjective).toBe("Describe what overfitting looks like.");
+  });
+
+  it("refuses after submission and while a check is running", async () => {
+    const submitted = await checkedSetup({ kyronDraftId: 14853 });
+
+    await expect(applySetupSuggestion("ws-1", submitted.finding.id, user)).rejects.toBeInstanceOf(QaConflictError);
+
+    const { finding, run } = await checkedSetup();
+
+    await repository.updateRun(run.id, (current) => ({ ...current, pendingSteps: [{ kind: "finalize" }] }));
+    await expect(applySetupSuggestion("ws-1", finding.id, user)).rejects.toThrow(/Wait for the current check/);
+  });
+
+  it("keeps the suggestion open, not escalated, when the field changes before the write", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    await applySetupSuggestion("ws-1", finding.id, user);
+    setup.edit({ learningObjective: "Describe what overfitting looks like." });
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("passed");
+    expect(firstFinding(finished)).toMatchObject({
+      status: "open",
+      proposedPatch: null,
+      escalationReason: expect.stringContaining("changed since it was checked"),
+    });
+    expect(setup.current().learningObjective).toBe("Describe what overfitting looks like.");
+  });
+
+  it("makes an admin's Accept change in the full report apply a minor finding", async () => {
+    const { finding, run, setup } = await checkedSetup();
+
+    await decideFinding(run.id, finding.id, { outcome: "accepted", reason: "" }, user);
+
+    const finished = await runToCompletion(run.id);
+
+    expect(firstFinding(finished)).toMatchObject({ status: "fixed" });
+    expect(setup.current().learningObjective).toBe(SUGGESTED);
   });
 });
 
@@ -1583,6 +1703,12 @@ async function fakeCourseSetup({ snapshot }: EvaluationInput): Promise<Evaluatio
       "Explain how training and test accuracy reveal overfitting."));
   }
 
+  // A polish suggestion: minor, so it waits for a person to apply it.
+  if (objective.startsWith("Classify")) {
+    findings.push(setupFinding("setup.objective-measurable", "setup.learningObjective", "minor", objective,
+      "Explain how training and test accuracy reveal overfitting."));
+  }
+
   if (description === "OFF-TOPIC") {
     findings.push(setupFinding("setup.source-fidelity", "setup.description", "critical", description,
       "How training and test accuracy diverge."));
@@ -1613,7 +1739,7 @@ async function fakeCourseSetup({ snapshot }: EvaluationInput): Promise<Evaluatio
 function setupFinding(
   criterionId: string,
   fieldPath: string,
-  severity: "critical" | "major",
+  severity: "critical" | "major" | "minor",
   currentValue: string,
   proposedValue: string,
 ): EvaluationOutput["findings"][number] {

@@ -387,6 +387,9 @@ export function WorkspaceEditor({
             workspace={workspace}
           />
           <WorkspaceQaPanel
+            beforeApply={() => autosave.saveNow(workspace)}
+            generated={polling.state.phase === "complete"}
+            onCheckDraft={polling.checkNow}
             onQaSetupValues={handleQaSetupValues}
             onSetupSettled={refreshAfterQa}
             refreshKey={qaRefreshKey}

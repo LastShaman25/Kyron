@@ -13,6 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { GENERATING_HINT, generatingElapsedLabel } from "@/features/drafts/kyron-drafts/elapsed";
 import type { DraftPollingState } from "@/features/drafts/kyron-drafts/types";
 import { DraftStatusBadge } from "@/features/drafts/shared/components/draft-status-badge";
 import { getPollingDraftDisplayStatus } from "@/features/drafts/shared/status";
@@ -196,6 +197,9 @@ function SubmittedDraftStatus({
           <p className="max-h-40 overflow-y-auto text-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
             {statusMessage(pollingState, workspace)}
           </p>
+          {draft?.status === "started" && pollingState.lastCheckedAt ? (
+            <GeneratingProgress checkedAt={pollingState.lastCheckedAt} startedAt={draft.createdAt} />
+          ) : null}
         </div>
 
         {draft &&
@@ -304,6 +308,21 @@ function ReadinessItem({
       )}
       {children}
     </p>
+  );
+}
+
+function GeneratingProgress({ checkedAt, startedAt }: { checkedAt: Date; startedAt: string }) {
+  const elapsed = generatingElapsedLabel(startedAt, checkedAt);
+
+  return (
+    <div className="grid gap-1 text-xs text-muted-foreground">
+      {elapsed ? (
+        <p>
+          Started {formatTime(new Date(startedAt))} · {elapsed}
+        </p>
+      ) : null}
+      <p>{GENERATING_HINT}</p>
+    </div>
   );
 }
 

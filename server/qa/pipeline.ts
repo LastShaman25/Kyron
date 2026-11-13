@@ -69,6 +69,7 @@ import {
   appendEvent,
   computeOutcome,
   createRunRecord,
+  isBlocking,
   isUnresolvedBlocking,
   mergeEvaluation,
   stageForStep,
@@ -1091,15 +1092,20 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown): StepResult
       return {
         next: [],
         update: (current) => {
-          const unresolved = current.findings.filter(isUnresolvedBlocking).map((finding) => finding.id);
+          const unresolved = current.findings.filter(isRevisable).map((finding) => finding.id);
 
           return appendEvent(
-            updateFindings(current, unresolved, (finding) => ({
-              ...finding,
-              proposalAttempted: true,
-              status: "escalated",
-              escalationReason: `Automatic revision failed: ${message}`,
-            })),
+            updateFindings(current, unresolved, (finding) =>
+              isBlocking(finding)
+                ? {
+                    ...finding,
+                    proposalAttempted: true,
+                    status: "escalated",
+                    escalationReason: `Automatic revision failed: ${message}`,
+                  }
+                : // A suggestion a person applied stays a suggestion; it never blocks submission.
+                  { ...finding, status: "open", escalationReason: `Not applied: ${message}` },
+            ),
             "error",
             `Revision failed: ${message}`,
           );
@@ -1237,6 +1243,12 @@ function checkSteps(
   ];
 }
 
+// Unresolved blocking findings, plus any finding a person accepted: a minor
+// suggestion is fixed only when someone applies it.
+function isRevisable(finding: QaFinding): boolean {
+  return isUnresolvedBlocking(finding) || finding.status === "accepted";
+}
+
 // Findings the revision agent should work on now, and those that already
 // used up their automatic attempts.
 function revisionCandidates(
@@ -1246,7 +1258,7 @@ function revisionCandidates(
   const ready: QaFinding[] = [];
   const exhausted: QaFinding[] = [];
 
-  for (const finding of run.findings.filter(isUnresolvedBlocking)) {
+  for (const finding of run.findings.filter(isRevisable)) {
     if (!writable) {
       if (!finding.proposalAttempted) {
         ready.push(finding);
@@ -1340,11 +1352,16 @@ function revisionOutcome(
   }
 
   if (failure && toApply.includes(plan.revision)) {
-    return escalate(
+    const message =
       failure.revision === plan.revision
         ? failure.message
-        : "Not applied because another change in the same revision hit a concurrent edit.",
-    );
+        : "Not applied because another change in the same revision hit a concurrent edit.";
+
+    // A suggestion a person applied stays a suggestion; it never blocks
+    // submission. Its change is dropped because the field moved on.
+    return isBlocking(finding)
+      ? escalate(message)
+      : { proposedPatch: null, status: "open", escalationReason: message, applied: false };
   }
 
   if (plan.decision.action === "escalate") {

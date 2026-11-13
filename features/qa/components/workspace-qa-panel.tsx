@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Download, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowRight, Check, Download, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useEffectEvent, useState, type FormEvent } from "react";
 
@@ -10,24 +10,43 @@ import { InlineNotice } from "@/components/ui/inline-notice";
 import { Textarea } from "@/components/ui/textarea";
 import { DraftApiError } from "@/features/drafts/shared/api-response";
 import {
+  applyWorkspaceSetupSuggestion,
   contentVersionDownloadUrl,
   startWorkspaceSetupCheck,
   submitWorkspaceLessonContent,
 } from "@/features/qa/api";
 import { SeverityBadge, StageBadge } from "@/features/qa/components/qa-badges";
+import { canApplySuggestion, findingOutcome } from "@/features/qa/finding-outcome";
 import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
 import { ACTIVE_STAGES, messageFromError } from "@/features/qa/labels";
 import { qaSetupValues, type QaSetupValues } from "@/lib/course-setup-changes";
 import type { DraftWorkspace, QaFinding, QaRunDetailResponse, QaWorkspaceQaResponse } from "@/types/api";
 
 const MAX_LISTED_FINDINGS = 6;
+// After Kyron finishes, how often to look for the lesson check until it appears.
+const WAIT_FOR_LESSON_RUN_MS = 15_000;
+
+type ApplyControls = {
+  applyingId: string | null;
+  onApply: (findingId: string) => void;
+};
 
 export function WorkspaceQaPanel({
+  beforeApply,
+  generated = false,
+  onCheckDraft,
   onQaSetupValues,
   onSetupSettled,
   refreshKey,
   workspace,
 }: {
+  // Saves pending edits before a suggestion is applied, so the server compares
+  // against what the person typed and an older copy cannot overwrite the fix.
+  beforeApply?: () => Promise<unknown>;
+  // Kyron finished generating the draft.
+  generated?: boolean;
+  // Re-syncs the draft with Kyron, which starts the lesson check if it was missed.
+  onCheckDraft?: () => void;
   // The values the QA agent last wrote to the setup, so the plan can tell
   // its fixes from a person's edits.
   onQaSetupValues?: (values: QaSetupValues) => void;
@@ -35,17 +54,42 @@ export function WorkspaceQaPanel({
   refreshKey: number;
   workspace: DraftWorkspace;
 }) {
-  const { applyQa, state } = useWorkspaceQa(workspace.id, { onSetupSettled, refreshKey });
+  const [waitKey, setWaitKey] = useState(0);
+  const { applyQa, state } = useWorkspaceQa(workspace.id, { onSetupSettled, refreshKey: refreshKey + waitKey });
   const setupVersions = state.status === "ready" ? state.qa.setup?.versions : undefined;
+  const lessonRunMissing = state.status === "ready" && !state.qa.lesson;
   const reportQaSetupValues = useEffectEvent((versions: NonNullable<typeof setupVersions>) => {
     onQaSetupValues?.(qaSetupValues(versions));
   });
+  const checkDraft = useEffectEvent(() => onCheckDraft?.());
 
   useEffect(() => {
     if (setupVersions) {
       reportQaSetupValues(setupVersions);
     }
   }, [setupVersions]);
+
+  // Kyron finished but the lesson check is not here yet: reload the checks at
+  // once, then keep looking (and re-syncing the draft) until it appears.
+  useEffect(() => {
+    if (!generated || !lessonRunMissing) {
+      return;
+    }
+
+    const firstLook = waitKey === 0;
+    const timer = window.setTimeout(
+      () => {
+        if (!firstLook) {
+          checkDraft();
+        }
+
+        setWaitKey((key) => key + 1);
+      },
+      firstLook ? 0 : WAIT_FOR_LESSON_RUN_MS,
+    );
+
+    return () => window.clearTimeout(timer);
+  }, [generated, lessonRunMissing, waitKey]);
 
   return (
     <Card>
@@ -72,7 +116,12 @@ export function WorkspaceQaPanel({
             {state.advanceError ? (
               <InlineNotice tone="warning">{state.advanceError} Retrying automatically.</InlineNotice>
             ) : null}
-            <SetupCheckSection detail={state.qa.setup} onChanged={applyQa} workspace={workspace} />
+            <SetupCheckSection
+              beforeApply={beforeApply}
+              detail={state.qa.setup}
+              onChanged={applyQa}
+              workspace={workspace}
+            />
             {workspace.kyronDraftId ? (
               <LessonCheckSection detail={state.qa.lesson} onChanged={applyQa} workspace={workspace} />
             ) : null}
@@ -84,18 +133,35 @@ export function WorkspaceQaPanel({
 }
 
 function SetupCheckSection({
+  beforeApply,
   detail,
   onChanged,
   workspace,
 }: {
+  beforeApply?: () => Promise<unknown>;
   detail: QaRunDetailResponse | null;
   onChanged: (qa: QaWorkspaceQaResponse) => void;
   workspace: DraftWorkspace;
 }) {
   const [starting, setStarting] = useState(false);
+  const [applyingId, setApplyingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const editable = !workspace.kyronDraftId;
   const active = detail ? isActive(detail) : false;
+
+  async function handleApply(findingId: string) {
+    setApplyingId(findingId);
+    setError(null);
+
+    try {
+      await beforeApply?.();
+      onChanged(await applyWorkspaceSetupSuggestion(workspace.id, findingId));
+    } catch (applyError) {
+      setError(messageFromError(applyError, "The suggestion could not be applied."));
+    } finally {
+      setApplyingId(null);
+    }
+  }
 
   async function handleCheck() {
     setStarting(true);
@@ -114,7 +180,10 @@ function SetupCheckSection({
     <section aria-label="Course setup check" className="grid gap-2">
       <SectionHeading detail={detail} title="Course setup" />
       {detail ? (
-        <RunSummary detail={detail} />
+        <RunSummary
+          apply={editable && !active && !starting ? { applyingId, onApply: (id) => void handleApply(id) } : undefined}
+          detail={detail}
+        />
       ) : (
         <p className="text-sm text-muted-foreground">
           Runs automatically when a course setup is generated, and again before the Kyron draft is
@@ -123,7 +192,13 @@ function SetupCheckSection({
       )}
       {editable ? (
         <div>
-          <Button disabled={starting || active} onClick={() => void handleCheck()} size="sm" type="button" variant="outline">
+          <Button
+            disabled={starting || active || applyingId !== null}
+            onClick={() => void handleCheck()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
             {starting ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <RefreshCw aria-hidden="true" />}
             {detail ? "Check again" : "Check now"}
           </Button>
@@ -283,7 +358,7 @@ function SectionHeading({ detail, title }: { detail: QaRunDetailResponse | null;
   );
 }
 
-function RunSummary({ detail }: { detail: QaRunDetailResponse }) {
+function RunSummary({ apply, detail }: { apply?: ApplyControls; detail: QaRunDetailResponse }) {
   const findings = [...detail.run.findings]
     .sort((left, right) => severityRank(left) - severityRank(right))
     .slice(0, MAX_LISTED_FINDINGS);
@@ -299,7 +374,7 @@ function RunSummary({ detail }: { detail: QaRunDetailResponse }) {
       {findings.length > 0 ? (
         <ul className="grid gap-1.5">
           {findings.map((finding) => (
-            <FindingRow detail={detail} finding={finding} key={finding.id} />
+            <FindingRow apply={apply} detail={detail} finding={finding} key={finding.id} />
           ))}
         </ul>
       ) : null}
@@ -312,43 +387,53 @@ function RunSummary({ detail }: { detail: QaRunDetailResponse }) {
   );
 }
 
-function FindingRow({ detail, finding }: { detail: QaRunDetailResponse; finding: QaFinding }) {
+function FindingRow({
+  apply,
+  detail,
+  finding,
+}: {
+  apply?: ApplyControls;
+  detail: QaRunDetailResponse;
+  finding: QaFinding;
+}) {
   const criterion = detail.criteria.find((candidate) => candidate.id === finding.criterionId);
+  const applying = apply?.applyingId === finding.id;
 
   return (
     <li className="grid gap-1 rounded-lg border border-border/80 px-3 py-2">
       <p className="flex flex-wrap items-center gap-2">
         <SeverityBadge severity={finding.severity} />
         <span className="font-medium">{criterion?.title ?? finding.criterionId}</span>
-        <span className="text-xs text-muted-foreground">{findingOutcome(finding)}</span>
+        <span className="text-xs text-muted-foreground">{findingOutcome(finding, isActive(detail))}</span>
       </p>
       <p className="text-muted-foreground">{finding.rationale}</p>
+      {finding.status === "open" && finding.escalationReason ? (
+        <p className="text-xs text-muted-foreground">{finding.escalationReason}</p>
+      ) : null}
       {finding.proposedPatch ? (
-        <p className="text-xs">
-          <span className="text-muted-foreground">{finding.proposedPatch.fieldPath}: </span>
-          <span className="line-through decoration-destructive/60">{truncate(finding.proposedPatch.currentValue)}</span>
-          {" → "}
-          <span>{truncate(finding.proposedPatch.proposedValue)}</span>
-        </p>
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <p className="min-w-0 flex-1 text-xs">
+            <span className="text-muted-foreground">{finding.proposedPatch.fieldPath}: </span>
+            <span className="line-through decoration-destructive/60">{truncate(finding.proposedPatch.currentValue)}</span>
+            {" → "}
+            <span>{truncate(finding.proposedPatch.proposedValue)}</span>
+          </p>
+          {apply && canApplySuggestion(finding) ? (
+            <Button
+              disabled={apply.applyingId !== null}
+              onClick={() => apply.onApply(finding.id)}
+              size="xs"
+              type="button"
+              variant="outline"
+            >
+              {applying ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Check aria-hidden="true" />}
+              Apply
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </li>
   );
-}
-
-function findingOutcome(finding: QaFinding): string {
-  if (finding.status === "fixed") {
-    return finding.repairAttempts > 0 ? "Fixed automatically" : "Resolved";
-  }
-
-  if (finding.status === "escalated") {
-    return finding.escalationReason ?? "Needs a decision";
-  }
-
-  if (finding.status === "open") {
-    return finding.severity === "minor" ? "Suggestion" : "Open";
-  }
-
-  return finding.status[0].toUpperCase() + finding.status.slice(1);
 }
 
 function isActive(detail: QaRunDetailResponse): boolean {

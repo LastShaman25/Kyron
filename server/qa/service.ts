@@ -18,10 +18,12 @@ import type {
   QaDomain,
   QaDomainMetrics,
   QaEscalation,
+  QaFinding,
   QaFindingDecisionRequest,
   QaHumanCheckRequest,
   QaLesson,
   QaMetricsResponse,
+  QaPatchProposal,
   QaRun,
   QaRunDetailResponse,
   QaRunSummary,
@@ -48,6 +50,7 @@ import {
   saveSnapshot,
   updateRun,
 } from "./repository";
+import { sameText } from "./repair";
 import { getRubricPack, QA_DOMAINS } from "./rubrics";
 import { mediaUploadAvailable } from "./media-upload";
 import { appendEvent, computeOutcome, isUnresolvedBlocking, totalTokens } from "./run-records";
@@ -288,6 +291,74 @@ export async function startSetupQaForCurrentUser(
   return getWorkspaceQa(workspaceId, user);
 }
 
+// The draft page's Apply button: the owner accepts a course-setup suggestion,
+// and the run writes it, verifies it and re-checks the setup.
+export async function applySetupSuggestion(
+  workspaceId: string,
+  findingId: string,
+  user: CurrentUser,
+): Promise<QaWorkspaceQaResponse> {
+  const workspace = await requireOwnedWorkspace(workspaceId, user);
+
+  if (workspace.kyronDraftId) {
+    throw new QaConflictError("The course setup was already submitted to Kyron.");
+  }
+
+  if (workspace.status !== "editing" && workspace.status !== "error") {
+    throw new QaConflictError("The course setup can't be changed while the draft is being submitted.");
+  }
+
+  const run = await getLatestWorkspaceRun(workspaceId, "course_setup");
+  const finding = run?.findings.find((candidate) => candidate.id === findingId);
+  const lesson = run ? await getLesson(run.lessonId) : null;
+
+  if (!run || !finding || !lesson) {
+    throw new QaNotFoundError("This suggestion is not on the latest course setup check.");
+  }
+
+  const patch = requireApplicablePatch(run, finding);
+  const source = await resolveContentSource(run.source, lesson);
+  const current = await source.readField(lesson, patch.activityId ?? "", patch.fieldPath);
+
+  if (!sameText(current, patch.currentValue)) {
+    throw new QaConflictError("This field changed since QA checked it. Use Check again for a fresh suggestion.");
+  }
+
+  await updateRunOrThrow(run.id, (fresh) => {
+    const freshFinding = fresh.findings.find((candidate) => candidate.id === findingId);
+
+    if (!freshFinding) {
+      throw new QaNotFoundError("This suggestion is not on the latest course setup check.");
+    }
+
+    // Checked again inside the update, so a double click or a second tab
+    // cannot queue the same change twice.
+    requireApplicablePatch(fresh, freshFinding);
+
+    return withFindingDecision(
+      fresh,
+      freshFinding,
+      { outcome: "accepted", reason: "Applied from the draft page." },
+      user,
+      source.writable,
+    );
+  });
+
+  return getWorkspaceQa(workspaceId, user);
+}
+
+function requireApplicablePatch(run: StoredQaRun, finding: QaFinding): QaPatchProposal {
+  if (run.pendingSteps.length > 0) {
+    throw new QaConflictError("Wait for the current check to finish, then apply the suggestion.");
+  }
+
+  if (finding.status !== "open" || !finding.proposedPatch) {
+    throw new QaConflictError("This suggestion can no longer be applied. Use Check again for a fresh one.");
+  }
+
+  return finding.proposedPatch;
+}
+
 export async function getWorkspaceQa(
   workspaceId: string,
   user: CurrentUser,
@@ -380,25 +451,9 @@ export async function decideFinding(
       throw new QaNotFoundError("The finding was not found.");
     }
 
-    const decided = {
-      ...run,
-      findings: run.findings.map((candidate) =>
-        candidate.id === findingId
-          ? {
-              ...candidate,
-              status: outcome,
-              decision: { outcome, reason, decidedBy: user.name, decidedAt: new Date().toISOString() },
-            }
-          : candidate,
-      ),
-    };
     const applyNow = outcome === "accepted" && writable && finding.proposedPatch !== null;
 
-    return appendEvent(
-      queueSteps(decided, applyNow ? [{ kind: "revise" }, { kind: "recheck" }] : [{ kind: "finalize" }]),
-      "info",
-      `${user.name} ${outcome} ${finding.criterionId}${reason ? `: ${reason.replace(/[.\s]+$/, "")}` : ""}.`,
-    );
+    return withFindingDecision(run, finding, { outcome, reason }, user, applyNow);
   });
 
   // A finding a reviewer rejects as wrong is a false alarm for the testing set.
@@ -946,6 +1001,35 @@ function latestRunPerWorkspaceTarget(runs: StoredQaRun[]): StoredQaRun[] {
   }
 
   return [...latest.values()];
+}
+
+// Records a person's decision on a finding and queues what follows: the fix
+// and a re-check when an accepted change can be written, else finalizing.
+function withFindingDecision(
+  run: StoredQaRun,
+  finding: QaFinding,
+  { outcome, reason }: QaFindingDecisionRequest,
+  user: CurrentUser,
+  applyNow: boolean,
+): StoredQaRun {
+  const decided = {
+    ...run,
+    findings: run.findings.map((candidate) =>
+      candidate.id === finding.id
+        ? {
+            ...candidate,
+            status: outcome,
+            decision: { outcome, reason, decidedBy: user.name, decidedAt: new Date().toISOString() },
+          }
+        : candidate,
+    ),
+  };
+
+  return appendEvent(
+    queueSteps(decided, applyNow ? [{ kind: "revise" }, { kind: "recheck" }] : [{ kind: "finalize" }]),
+    "info",
+    `${user.name} ${outcome} ${finding.criterionId}${reason ? `: ${reason.replace(/[.\s]+$/, "")}` : ""}.`,
+  );
 }
 
 function queueSteps(run: StoredQaRun, steps: StoredQaRun["pendingSteps"]): StoredQaRun {
