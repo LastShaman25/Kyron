@@ -3,7 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
-import { withKyronReader, withKyronWriter } from "@/server/kyron-mcp/service";
+import { type ReadPurpose, withKyronReader, withKyronWriter } from "@/server/kyron-mcp/service";
 import type { KyronToolReader } from "@/server/kyron-mcp/types";
 import type { KyronBuildCheck, QaActivity, QaActivityType, QaLessonContent, QaQuestion, QaScene } from "@/types/api";
 
@@ -94,27 +94,63 @@ export type KyronLessonData = {
   vocabulary: KyronTerm[];
 };
 
+// What one read of a draft returns, before parsing. QA's packet and the
+// person's review copy of the course are both built from it. Held in memory
+// only: the records carry signed media links.
+export type KyronLessonRecords = {
+  collection: unknown;
+  lesson: unknown;
+  sections: unknown;
+  activities: unknown[];
+  vocabulary: unknown;
+};
+
 // Reads a generated draft through Kyron MCP: collection → draft lesson →
 // sections → activities, plus the vocabulary. Only read-only tools are called.
 export async function readKyronLessonData(draftId: number): Promise<KyronLessonData> {
+  return parseKyronLessonData(await readKyronLessonRecords(draftId));
+}
+
+// The same reads, in the same order, keeping Kyron's records as returned.
+// The purpose labels the log: QA's own read, or one a person's course review
+// asked for.
+export async function readKyronLessonRecords(
+  draftId: number,
+  purpose: ReadPurpose = "qa.read",
+): Promise<KyronLessonRecords> {
   return withKyronReader(async (read) => {
-    const collection = await readCollection(read, draftId);
-    const lesson = parseLesson(await read("get_lesson", { id: collection.lessonId }));
-    const { activities: listed, sections } = await listActivities(read, lesson.id);
-    const activities: KyronActivity[] = [];
+    const collection = await read("get_lesson_collection", { id: draftId });
+    const lesson = await read("get_lesson", { id: parseCollection(collection, draftId).lessonId });
+    const lessonId = parseLesson(lesson).id;
+    const { activities: listed, rawSections } = await listActivities(read, lessonId);
+    const activities: unknown[] = [];
 
     for (const { id } of listed) {
-      activities.push(parseActivity(await read("get_lesson_activity", { id })));
+      activities.push(await read("get_lesson_activity", { id }));
     }
 
     return {
-      status: collection.status,
+      collection,
       lesson,
-      sections,
+      sections: rawSections,
       activities,
-      vocabulary: parseVocabulary(await read("list_vocabulary_items", { lesson_id: lesson.id })),
+      vocabulary: await read("list_vocabulary_items", { lesson_id: lessonId }),
     };
-  });
+  }, purpose);
+}
+
+// QA's lesson data from one read's records; refuses the same malformed
+// responses the read does.
+export function parseKyronLessonData(records: KyronLessonRecords): KyronLessonData {
+  const collection = parseCollection(records.collection, readId(asRecord(records.collection)?.id));
+
+  return {
+    status: collection.status,
+    lesson: parseLesson(records.lesson),
+    sections: sortSections(parseSections(records.sections)),
+    activities: records.activities.map((record) => parseActivity(record)),
+    vocabulary: parseVocabulary(records.vocabulary),
+  };
 }
 
 // Reads one field again, for the check before and after a write.
@@ -1005,11 +1041,15 @@ function knowledgeFor(activity: KyronActivity): string {
 }
 
 async function readCollection(read: KyronToolReader, draftId: number): Promise<{ lessonId: number; status: string }> {
-  const record = asRecord(await read("get_lesson_collection", { id: draftId }));
+  return parseCollection(await read("get_lesson_collection", { id: draftId }), draftId);
+}
+
+function parseCollection(value: unknown, draftId: number | null): { lessonId: number; status: string } {
+  const record = asRecord(value);
   const lessonId = readId(asRecord(record?.draft_lesson)?.id);
 
   if (!record || !lessonId) {
-    throw invalid(`draft ${draftId} has no draft lesson`);
+    throw invalid(`${draftId === null ? "the draft" : `draft ${draftId}`} has no draft lesson`);
   }
 
   return {
@@ -1062,14 +1102,14 @@ function parseSections(value: unknown): KyronSection[] {
 type ListedActivity = { id: number; name: string; status: string | null; type?: string | null; sectionId?: number };
 
 // The lesson's topics in order and their activities as listed (id, name and
-// status, without content), one call per topic.
+// status, without content), one call per topic. rawSections is the section
+// list as Kyron returned it.
 async function listActivities(
   read: KyronToolReader,
   lessonId: number,
-): Promise<{ sections: KyronSection[]; activities: ListedActivity[] }> {
-  const sections = parseSections(
-    await read("list_lesson_sections", { lesson_id: lessonId, per_page: PAGE_SIZE }),
-  ).sort((left, right) => left.position - right.position);
+): Promise<{ sections: KyronSection[]; activities: ListedActivity[]; rawSections: unknown }> {
+  const rawSections = await read("list_lesson_sections", { lesson_id: lessonId, per_page: PAGE_SIZE });
+  const sections = sortSections(parseSections(rawSections));
   const activities: ListedActivity[] = [];
 
   for (const section of sections) {
@@ -1084,7 +1124,11 @@ async function listActivities(
     );
   }
 
-  return { sections, activities };
+  return { sections, activities, rawSections };
+}
+
+function sortSections(sections: KyronSection[]): KyronSection[] {
+  return sections.sort((left, right) => left.position - right.position);
 }
 
 function parseActivityList(value: unknown): ListedActivity[] {

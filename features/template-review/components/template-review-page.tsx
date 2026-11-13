@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, ExternalLink, LoaderCircle } from "lucide-react";
+import { ArrowLeft, LoaderCircle, RefreshCw } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { InlineNotice } from "@/components/ui/inline-notice";
@@ -13,20 +13,23 @@ import { getDraftWorkspace } from "@/features/drafts/workspaces/api";
 import { rerunQaRun } from "@/features/qa/api";
 import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
 import { messageFromError } from "@/features/qa/labels";
+import { changedAfterApproval, showsCourse } from "@/features/template-review/approval-state";
 import { ApprovalCard } from "@/features/template-review/components/approval-card";
+import { CourseReview } from "@/features/template-review/components/course-review";
 import { CourseStepBar } from "@/features/template-review/components/course-step-bar";
-import { ModuleReportCard } from "@/features/template-review/components/module-report-card";
 import { TemplateContent } from "@/features/template-review/components/template-content";
-import { buildModuleReport } from "@/features/template-review/report";
+import { useCourseReview } from "@/features/template-review/hooks/use-course-review";
+import { anchorFromHash, reportTopics } from "@/features/template-review/report";
 import { courseSteps } from "@/features/template-review/steps";
 import { LENGTH_LEVEL_LABELS, levelForDuration, levelTargetsSummary } from "@/lib/length-targets";
-import { type DraftWorkspace, type QaRunDetailResponse, VIDEO_FORMAT_LABELS } from "@/types/api";
+import type { DraftWorkspace, QaRunDetailResponse } from "@/types/api";
 
 const WAIT_FOR_RUN_MS = 15_000;
 
 // Steps 3–5 for the workspace owner: Kyron builds the course and QA checks
-// and fixes its content and scene setup, the owner checks the content, the
-// scenes and the module report, then approves so video rendering can start.
+// and fixes its content and scene setup, the owner checks the course content
+// (step 4, "Check content & scenes") and approves it, then the videos render.
+// QA's results and references are on the QA record, which this page links to.
 export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
   const [workspace, setWorkspace] = useState<DraftWorkspace | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -72,8 +75,6 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
     return () => window.clearTimeout(timer);
   }, [checkNow, generated, lesson, qaRefreshKey]);
 
-  const report = useMemo(() => (lesson ? buildModuleReport(lesson) : null), [lesson]);
-
   function handleApprovalChange(detail: QaRunDetailResponse | null) {
     if (detail && qa) {
       applyQa({ ...qa, lesson: detail });
@@ -101,23 +102,10 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
   return (
     <div className="grid gap-6">
       <PageHeader
-        actions={
-          polling.state.draft ? (
-            <a
-              className={buttonVariants({ size: "sm", variant: "outline" })}
-              href={polling.state.draft.previewUrl}
-              rel="noreferrer"
-              target="_blank"
-            >
-              Preview in Kyron
-              <ExternalLink aria-hidden="true" />
-            </a>
-          ) : null
-        }
         description={
           level
             ? `Length: ${LENGTH_LEVEL_LABELS[level]} · ${levelTargetsSummary(level)}`
-            : "Check the content and scenes Kyron built, after QA's fixes, then approve to render the video."
+            : "Check the content and scenes Kyron built, after QA's fixes, then approve the course."
         }
         eyebrow={
           <Link
@@ -142,8 +130,6 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
         onCheckDraft={polling.checkNow}
         onRerun={handleRerun}
         polling={polling.state}
-        previewUrl={polling.state.draft?.previewUrl ?? null}
-        report={report}
         workspaceId={workspace.id}
       />
     </div>
@@ -157,8 +143,6 @@ function ReviewBody({
   onCheckDraft,
   onRerun,
   polling,
-  previewUrl,
-  report,
   workspaceId,
 }: {
   hasDraft: boolean;
@@ -167,8 +151,6 @@ function ReviewBody({
   onCheckDraft: () => void;
   onRerun: (runId: string) => Promise<void>;
   polling: DraftPollingState;
-  previewUrl: string | null;
-  report: ReturnType<typeof buildModuleReport> | null;
   workspaceId: string;
 }) {
   const generated = polling.phase === "complete";
@@ -202,96 +184,111 @@ function ReviewBody({
     return <Loading label="Kyron is building the course. This page updates on its own." />;
   }
 
-  if (!lesson || !report) {
-    return <Loading label="Kyron finished. Waiting for QA to start checking the content and scenes…" />;
+  if (!lesson) {
+    return <Loading label="Kyron finished. Waiting for QA to start checking the course…" />;
+  }
+
+  const stopped = lesson.run.stage === "blocked" || lesson.run.stage === "error" || !lesson.snapshot;
+
+  // While QA works, the approval card says so; the course appears once QA
+  // asks for the approval, as the copy QA asked about. A finished check with
+  // no approval step (pasted content) keeps showing the scenes QA checked.
+  return (
+    <>
+      <ApprovalCard detail={lesson} onChanged={onApprovalChange} onRerun={onRerun} />
+      {showsCourse(lesson) ? (
+        <CourseContent detail={lesson} />
+      ) : lesson.pendingStepCount > 0 ? null : stopped ? (
+        <StoppedRun detail={lesson} onRerun={onRerun} />
+      ) : (
+        <TemplateContent detail={lesson} topics={reportTopics(lesson)} />
+      )}
+      <p className="text-xs text-muted-foreground">
+        What QA checked, fixed and could not fix, with its references, is on the{" "}
+        <Link className="font-medium text-primary underline-offset-4 hover:underline" href={`/qa/runs/${lesson.run.id}`}>
+          QA record
+        </Link>
+        .
+      </p>
+    </>
+  );
+}
+
+// The course of the approval's snapshot, fetched on its own. A check without
+// a full copy of the course (or one that cannot be loaded) shows the scenes
+// QA checked instead.
+function CourseContent({ detail }: { detail: QaRunDetailResponse }) {
+  const { retry, state } = useCourseReview(detail.run.id, detail.run.renderApproval?.snapshotId ?? null);
+  const review = state.status === "ready" ? state.review : null;
+  const changed = changedAfterApproval(detail) || (state.status === "ready" && state.changedAfterApproval);
+
+  useScrollToHash(state.status !== "loading");
+
+  if (state.status === "loading") {
+    return <Loading label="Loading the course…" />;
   }
 
   return (
     <>
-      <ApprovalCard detail={lesson} flaggedCount={report.flagged.length} onChanged={onApprovalChange} onRerun={onRerun} />
-      <VideoFormatNotice detail={lesson} onRerun={onRerun} />
-      {lesson.snapshot ? (
-        <>
-          <ModuleReportCard previewUrl={previewUrl} report={report} />
-          <TemplateContent detail={lesson} topics={report.topics} />
-        </>
-      ) : lesson.pendingStepCount > 0 ? (
-        <Loading label="QA is reading the course from Kyron…" />
+      {changed ? (
+        <InlineNotice>
+          QA changed the course after your approval, for example a narration fix after the render.{" "}
+          {review
+            ? "This page shows the course as you approved it; the QA record lists the changes."
+            : "The QA record lists the changes."}
+        </InlineNotice>
+      ) : null}
+      {review ? (
+        <CourseReview review={review} runId={detail.run.id} videoFormat={detail.run.videoFormat ?? null} />
       ) : (
-        <StoppedRun detail={lesson} onRerun={onRerun} />
+        <>
+          {state.status === "error" ? (
+            <InlineNotice
+              actions={
+                <Button onClick={retry} size="sm" type="button" variant="outline">
+                  <RefreshCw aria-hidden="true" />
+                  Try again
+                </Button>
+              }
+              tone="warning"
+            >
+              The full course could not be loaded: {state.message} The scenes QA checked are shown instead.
+            </InlineNotice>
+          ) : (
+            <InlineNotice>
+              This check has no full copy of the course, so only the scenes and questions QA checked are shown.
+            </InlineNotice>
+          )}
+          {detail.snapshot ? <TemplateContent detail={detail} topics={reportTopics(detail)} /> : null}
+        </>
       )}
     </>
   );
 }
 
-// The CPE or Stevens format, applied in Kyron before QA read the course: say
-// what is in the course under review, or why the format is missing.
-function VideoFormatNotice({
-  detail,
-  onRerun,
-}: {
-  detail: QaRunDetailResponse;
-  onRerun: (runId: string) => Promise<void>;
-}) {
-  const [working, setWorking] = useState(false);
-  const result = detail.run.videoFormat;
+// Links from the QA record open an asset (#asset-…). The course loads after
+// the page, so the browser cannot scroll there itself: do it once it is shown.
+function useScrollToHash(ready: boolean) {
+  const scrolled = useRef(false);
 
-  if (!result) {
-    return null;
-  }
+  useEffect(() => {
+    if (!ready || scrolled.current) {
+      return;
+    }
 
-  const label = VIDEO_FORMAT_LABELS[result.format] ?? result.format;
+    scrolled.current = true;
 
-  if (result.status === "applied" || result.status === "already_applied") {
-    return (
-      <InlineNotice tone="info">
-        {label} video format: the template&apos;s background page is behind every scene, with an opening page before
-        the Introduction and a closing page after the Conclusion. They are drawn into the videos when you approve.
-      </InlineNotice>
-    );
-  }
+    const id = anchorFromHash(window.location.hash);
 
-  // Skipped for a reason running QA again does not change (already rendered,
-  // or QA may not change this draft).
-  if (result.status === "skipped") {
-    return (
-      <InlineNotice tone="warning">
-        This check did not change the {label} video format. {result.message}
-      </InlineNotice>
-    );
-  }
-
-  return (
-    <InlineNotice tone="warning">
-      <span className="grid gap-2">
-        <span>
-          The {label} video format could not be fully applied: {result.message} Approving now renders the videos
-          without it.
-        </span>
-        {detail.run.renderApproval?.status !== "approved" ? (
-          <span>
-            <Button
-              disabled={working}
-              onClick={() => {
-                setWorking(true);
-                void onRerun(detail.run.id).finally(() => setWorking(false));
-              }}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : null}
-              Run QA again to apply it
-            </Button>
-          </span>
-        ) : null}
-      </span>
-    </InlineNotice>
-  );
+    if (id) {
+      document.getElementById(id)?.scrollIntoView({ block: "start" });
+    }
+  }, [ready]);
 }
 
-// The run ended before it could read the course (for example Kyron was not
-// connected): say why and offer a fresh check.
+// The run ended without asking for an approval (for example Kyron was not
+// connected, or QA ran out of budget): say so and offer a fresh check. The
+// approval card above gives QA's reason.
 function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun: (runId: string) => Promise<void> }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -312,7 +309,12 @@ function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun:
   return (
     <InlineNotice tone="error">
       <span className="grid gap-2">
-        <span>QA could not read the course: {detail.run.stageMessage}</span>
+        <span>
+          {detail.snapshot
+            ? "QA stopped before it asked for your approval, so there is nothing to approve yet."
+            : "QA could not read the course from Kyron."}{" "}
+          Running QA again checks the course again and asks for your approval when it is done.
+        </span>
         {error ? <span>{error}</span> : null}
         <span>
           <Button disabled={working} onClick={() => void rerun()} size="sm" type="button" variant="outline">

@@ -4,14 +4,16 @@ import { KyronMcpError } from "@/server/kyron-mcp/errors";
 import { RenderNotSentError } from "@/server/qa/content-errors";
 import type { LessonContentSource, VideoJobStatus, VideoPollState } from "@/server/qa/content-sources";
 import type { EvaluationInput, EvaluationOutput } from "@/server/qa/evaluators/types";
-import type { LessonPacket } from "@/server/qa/types";
+import type { LessonPacket, StoredQaRun } from "@/server/qa/types";
 import type { Revision } from "@/server/qa/revision-agent";
-import type { DraftWorkspace, QaFinding, QaLesson, QaLessonSnapshot } from "@/types/api";
+import type { DraftWorkspace, KyronCourseReview, QaActivity, QaFinding, QaLesson, QaLessonSnapshot } from "@/types/api";
 
 const mocks = vi.hoisted(() => ({
   setupSource: null as unknown,
   kyronSource: null as unknown,
   budgetProblem: null as string | null,
+  // The share of the course's model budget spent (1 is all of it).
+  budgetShare: 0,
   // Thrown once by the next budget read.
   budgetError: null as Error | null,
   verdict: "resolves" as string,
@@ -22,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   videoStatuses: [] as Array<VideoJobStatus | Error>,
   // Run the real structural rules instead of a passing stub.
   realStructural: false,
+  // Thrown by every call of the revision agent while set.
+  reviseError: null as string | null,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -55,6 +59,7 @@ vi.mock("@/server/production/service", () => ({
 
     return mocks.budgetProblem;
   },
+  courseBudgetShareUsed: async () => mocks.budgetShare,
   ensureProductionJob: async () => undefined,
 }));
 vi.mock("@/server/qa/defects", () => ({ recordDefect: vi.fn() }));
@@ -128,7 +133,7 @@ vi.mock("@/server/qa/evaluators", async (importOriginal) => {
       length: original.SCRIPT_EVALUATORS.length,
       assessment: passing("assessment", ["assessment.key-correct", "assessment.single-best-answer"]),
       fidelity: fakeFidelity,
-      consistency: passing("consistency", ["consistency.cross-field"]),
+      consistency: fakeConsistency,
       alignment: passing("alignment", ["alignment.objective-coverage", "pedagogy.audience-fit"]),
     },
   };
@@ -139,12 +144,18 @@ vi.mock("@/server/qa/revision-agent", async (importOriginal) => {
 
   return {
     ...original,
-    reviseContent: async ({ findings, snapshot }: { findings: QaFinding[]; snapshot: QaLessonSnapshot }) => ({
-      revisions: findings.flatMap((finding) => fakeRevision(finding, snapshot) ?? []),
-      unresolved: [],
-      usage: { purpose: "qa.revision", inputTokens: 40, outputTokens: 20, reasoningTokens: 5 },
-      model: "gpt-6-luna",
-    }),
+    reviseContent: async ({ findings, snapshot }: { findings: QaFinding[]; snapshot: QaLessonSnapshot }) => {
+      if (mocks.reviseError) {
+        throw new Error(mocks.reviseError);
+      }
+
+      return {
+        revisions: findings.flatMap((finding) => fakeRevision(finding, snapshot) ?? []),
+        unresolved: [],
+        usage: { purpose: "qa.revision", inputTokens: 40, outputTokens: 20, reasoningTokens: 5 },
+        model: "gpt-6-luna",
+      };
+    },
   };
 });
 
@@ -157,11 +168,15 @@ import {
   approveRender,
   assertSetupReadyForSubmission,
   decideFinding,
+  getCourseReview,
+  getQaMetrics,
   getRunDetail,
+  listEscalations,
   QaConflictError,
   QaSubmissionGateError,
+  QaValidationError,
 } from "@/server/qa/service";
-import { buildSnapshot, readActivityField, writeActivityField } from "@/server/qa/snapshot";
+import { buildSnapshot, readActivityField, reviewFingerprint, writeActivityField } from "@/server/qa/snapshot";
 
 const store = repository as unknown as { reset(): void };
 const user = { id: "owner-1", name: "Tester", email: "t@example.com", role: "admin" as const };
@@ -197,12 +212,14 @@ beforeEach(() => {
   process.env.QA_STEP_RETRY_MS = "0";
   mocks.kyronSource = null;
   mocks.budgetProblem = null;
+  mocks.budgetShare = 0;
   mocks.budgetError = null;
   mocks.verdict = "resolves";
   mocks.verdicts = [];
   mocks.transcripts = [];
   mocks.videoStatuses = [];
   mocks.realStructural = false;
+  mocks.reviseError = null;
 });
 
 afterEach(() => {
@@ -587,9 +604,11 @@ describe("generated-lesson QA", () => {
 
     const finished = await runToCompletion(run.id);
 
-    // The person reviewing the template sees the escalation in the report.
+    // The escalation is on the QA record; the approval message counts nothing.
     expect(finished.stage).toBe("awaiting_approval");
-    expect(finished.stageMessage).toContain("flagged for human review");
+    expect(finished.stageMessage).toBe(
+      "QA finished checking and fixing the course. Check its content and scenes, then approve it.",
+    );
     expect(firstFinding(finished)).toMatchObject({ status: "escalated" });
     expect(firstFinding(finished).escalationReason).toContain("changed since it was checked");
     expect((await versionsOf(finished.lessonId)).map((version) => version.author)).toEqual(["Kyron generation"]);
@@ -712,7 +731,10 @@ describe("generated-lesson QA", () => {
     expect(finished.videoRequests).toBe(2);
     expect(finished.media).toMatchObject({ status: "checked", source: "kyron_mcp" });
     expect(finished.findings.find((finding) => finding.evaluator === "media")).toMatchObject({ status: "fixed" });
-    expect(finished.stage).toBe("passed");
+    // No human checks on a generated Kyron course: the narration check and
+    // nothing left unfixed verify it.
+    expect(finished.stage).toBe("verified");
+    expect(finished.stageMessage).toBe("Script and video narration checks passed.");
   });
 
   it("records the approval and renders nothing while video rendering is off", async () => {
@@ -732,8 +754,41 @@ describe("generated-lesson QA", () => {
 
     expect(approved.run.renderApproval).toMatchObject({ status: "approved", renderingOff: true });
     expect(finished.stage).not.toBe("awaiting_approval");
-    expect(finished.stageMessage).toContain("video rendering is turned off");
+    expect(finished.stageMessage).toContain("video rendering is off, so no video was requested");
     expect(finished.pendingSteps).toEqual([]);
+    expect(kyron.renders()).toBe(0);
+  });
+
+  it("says the Kyron connection, not a switch, stops the render when it has no write permission", async () => {
+    const kyron = fakeKyronSource(fixedPacket());
+
+    (mocks.kyronSource as { videoBlockedBy: string }).videoBlockedBy = "kyron_access";
+
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+
+    await runToCompletion(run.id);
+
+    const approved = await approveRender(run.id, user);
+    const events = (await repository.getRun(run.id))?.events ?? [];
+
+    expect(approved).toMatchObject({ videoRenderingOn: false, videoBlockedBy: "kyron_access" });
+    expect(
+      events.some((event) =>
+        event.message.endsWith(
+          "no video was requested. Video rendering is off: the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.",
+        ),
+      ),
+    ).toBe(true);
+    expect(events.some((event) => event.message.includes("QA_KYRON"))).toBe(false);
+    await expect(approveRender(run.id, user)).rejects.toThrow(
+      "nothing can be rendered yet. Video rendering is off: the Kyron connection has no write permission.",
+    );
     expect(kyron.renders()).toBe(0);
   });
 
@@ -1133,9 +1188,17 @@ describe("generated-lesson QA", () => {
 
     await runToCompletion(run.id);
     await approveRender(run.id, user);
-    await expect(approveRender(run.id, user)).rejects.toThrow("still turned off");
+    await expect(approveRender(run.id, user)).rejects.toThrow("nothing can be rendered yet. Video rendering is turned off on this site (QA_KYRON_VIDEO).");
 
     (mocks.kyronSource as { supportsVideo: boolean }).supportsVideo = true;
+
+    // Turning rendering on (it is on by default since Nov 13, 2026) starts
+    // nothing by itself: the scheduler finds no work and Kyron is not asked.
+    expect(await driveQaRunsUntil(Date.now() + 45_000)).toBe(0);
+    expect(await runToCompletion(run.id)).toMatchObject({ pendingSteps: [], renderApproval: { status: "approved", renderingOff: true } });
+    expect((await repository.getRun(run.id))?.videoRequests ?? 0).toBe(0);
+    expect(kyron.renders()).toBe(0);
+    expect((await getRunDetail(run.id, user)).videoRenderingOn).toBe(true);
 
     const again = await approveRender(run.id, user);
 
@@ -1327,8 +1390,762 @@ describe("generated-lesson QA", () => {
   });
 });
 
+describe("the course content the person checks before approving", () => {
+  const startKyronRun = async () =>
+    startQaRun({ createdBy: "Tester", lesson: await saveLesson("ws-1"), snapshot: null, source: "kyron_mcp", target: "lesson" });
+
+  it("keeps the full course on the snapshot and serves it once QA asks for approval", async () => {
+    const kyron = fakeKyronSource({ ...fixedPacket(), review: courseReview() });
+    const run = await startKyronRun();
+
+    expect(await getCourseReview(run.id, user)).toEqual({
+      runId: run.id,
+      snapshotId: null,
+      checkedAt: null,
+      review: null,
+      changedAfterApproval: false,
+    });
+
+    const finished = await runToCompletion(run.id);
+    const snapshot = await repository.getSnapshot(finished.renderApproval?.snapshotId ?? "");
+
+    expect(snapshot).toMatchObject({ review: courseReview(), reviewHash: reviewFingerprint(courseReview()) });
+
+    const reads = kyron.lessonReads();
+
+    expect(await getCourseReview(run.id, user)).toEqual({
+      runId: run.id,
+      snapshotId: snapshot?.id,
+      checkedAt: snapshot?.createdAt,
+      review: courseReview(),
+      changedAfterApproval: false,
+    });
+    // Served from the snapshot: Kyron is not read again.
+    expect(kyron.lessonReads()).toBe(reads);
+  });
+
+  it("keeps the review out of the polled run detail, which says whether approving renders", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: courseReview() }, { video: true });
+
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+
+    const detail = await getRunDetail(run.id, user);
+
+    expect(detail.snapshot).not.toHaveProperty("review");
+    expect(detail.snapshot?.reviewHash).toBe(reviewFingerprint(courseReview()));
+    expect(detail.videoRenderingOn).toBe(true);
+    expect(detail.run.videoRequests).toBe(0);
+
+    (mocks.kyronSource as { supportsVideo: boolean }).supportsVideo = false;
+
+    expect((await getRunDetail(run.id, user)).videoRenderingOn).toBe(false);
+  });
+
+  it("refuses an approval when the course changed in Kyron though QA's copy did not, and checks it again", async () => {
+    const kyron = fakeKyronSource({ ...fixedPacket(), review: courseReview() }, { video: true });
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+
+    const changed = courseReview();
+
+    changed.presentation = [{ label: "Slide template", value: "Doodle" }];
+    kyron.setReview(changed);
+
+    await expect(approveRender(run.id, user)).rejects.toThrow("changed in Kyron");
+    expect(kyron.renders()).toBe(0);
+    expect((await repository.getRun(run.id))?.renderApproval?.status).toBe("pending");
+    expect((await repository.getLatestWorkspaceRun("ws-1", "lesson"))?.id).not.toBe(run.id);
+  });
+
+  it("approves when only the pictures or Kyron's generation flags changed", async () => {
+    const kyron = fakeKyronSource({ ...fixedPacket(), review: courseReview() }, { video: true });
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+
+    const settled = courseReview();
+
+    settled.activities[0].scenes[0].media = { hasPicture: false, generationFailed: true };
+    kyron.setReview(settled);
+
+    const approved = await approveRender(run.id, user);
+
+    expect(approved.run.renderApproval).toMatchObject({ status: "approved", decidedBy: "Tester" });
+    expect((await repository.getLatestWorkspaceRun("ws-1", "lesson"))?.id).toBe(run.id);
+  });
+
+  it("still approves a check from before the review was kept", async () => {
+    const kyron = fakeKyronSource(fixedPacket(), { video: true });
+    const run = await startKyronRun();
+    const finished = await runToCompletion(run.id);
+
+    expect((await repository.getSnapshot(finished.renderApproval?.snapshotId ?? ""))?.reviewHash).toBeUndefined();
+
+    // Kyron's source gives a review from now on; QA's content hash decides.
+    kyron.setReview(courseReview());
+
+    const approved = await approveRender(run.id, user);
+
+    expect(approved.run.renderApproval).toMatchObject({ status: "approved" });
+  });
+
+  it("fills in the review once for a check from before it was kept, when QA's content hash still matches", async () => {
+    const kyron = fakeKyronSource(fixedPacket());
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+    kyron.setReview(courseReview());
+
+    const reads = kyron.lessonReads();
+    const first = await getCourseReview(run.id, user);
+
+    expect(first.review).toEqual(courseReview());
+    expect(kyron.lessonReads()).toBe(reads + 1);
+    // Logged as the person's course review read, not QA's.
+    expect(kyron.reviewReads()).toBe(1);
+    expect(await repository.getSnapshot(first.snapshotId ?? "")).toMatchObject({
+      review: courseReview(),
+      reviewHash: reviewFingerprint(courseReview()),
+    });
+
+    expect((await getCourseReview(run.id, user)).review).toEqual(courseReview());
+    expect(kyron.lessonReads()).toBe(reads + 1);
+  });
+
+  it("shows no review for an older check when the course changed since, and reads Kyron for it only once", async () => {
+    const kyron = fakeKyronSource(fixedPacket());
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+    kyron.setReview(courseReview());
+    kyron.setNarration("Someone edited this in Kyron after QA finished.");
+
+    const reads = kyron.lessonReads();
+    const response = await getCourseReview(run.id, user);
+
+    expect(response.review).toBeNull();
+    expect(response.snapshotId).not.toBeNull();
+    expect((await repository.getSnapshot(response.snapshotId ?? ""))?.review).toBeUndefined();
+    expect(kyron.lessonReads()).toBe(reads + 1);
+
+    // Remembered on the snapshot: a later visit does not read the course again.
+    expect((await getCourseReview(run.id, user)).review).toBeNull();
+    expect(kyron.lessonReads()).toBe(reads + 1);
+    // The server's own note, kept out of the polled run detail.
+    expect((await getRunDetail(run.id, user)).snapshot).not.toHaveProperty("reviewUnavailable");
+  });
+
+  it("reads Kyron only once for an older check when Kyron gives no review copy", async () => {
+    const kyron = fakeKyronSource(fixedPacket());
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+
+    const reads = kyron.lessonReads();
+
+    expect((await getCourseReview(run.id, user)).review).toBeNull();
+    expect((await getCourseReview(run.id, user)).review).toBeNull();
+    expect(kyron.lessonReads()).toBe(reads + 1);
+  });
+
+  it("tries again when the course could not be read for an older check", async () => {
+    const kyron = fakeKyronSource(fixedPacket());
+    const run = await startKyronRun();
+    const finished = await runToCompletion(run.id);
+
+    kyron.setReview(courseReview());
+    kyron.failNextRead(new Error("Kyron did not answer."));
+
+    await expect(getCourseReview(run.id, user)).rejects.toThrow("Kyron did not answer.");
+    expect(await repository.getSnapshot(finished.renderApproval?.snapshotId ?? "")).not.toHaveProperty(
+      "reviewUnavailable",
+    );
+
+    const reads = kyron.lessonReads();
+
+    expect((await getCourseReview(run.id, user)).review).toEqual(courseReview());
+    expect(kyron.lessonReads()).toBe(reads + 1);
+  });
+
+  it.each<[string, Partial<StoredQaRun>]>([
+    ["QA moved on to a later check", { snapshotId: "a-later-snapshot" }],
+    ["a render was requested", { videoJobId: "render-1" }],
+    [
+      "a video was rendered",
+      {
+        media: {
+          fileName: "lesson.mp4",
+          byteSize: 1,
+          source: "kyron_mcp",
+          status: "checked",
+          transcript: null,
+          message: null,
+        },
+      },
+    ],
+  ])("does not read Kyron to fill in an older check's review once %s", async (_case, change) => {
+    const kyron = fakeKyronSource(fixedPacket());
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+    kyron.setReview(courseReview());
+    await repository.updateRun(run.id, (current) => ({ ...current, ...change }));
+
+    const reads = kyron.lessonReads();
+    const response = await getCourseReview(run.id, user);
+
+    expect(response.review).toBeNull();
+    expect(response.snapshotId).not.toBeNull();
+    expect(kyron.lessonReads()).toBe(reads);
+  });
+
+  it("says when QA changed the course after it was approved", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: courseReview() });
+
+    const run = await startKyronRun();
+
+    await runToCompletion(run.id);
+    await approveRender(run.id, user);
+
+    expect((await getCourseReview(run.id, user)).changedAfterApproval).toBe(false);
+
+    await repository.updateRun(run.id, (current) => ({ ...current, snapshotId: "a-later-snapshot" }));
+
+    expect(await getCourseReview(run.id, user)).toMatchObject({ review: courseReview(), changedAfterApproval: true });
+  });
+});
+
 // On Vercel a function is stopped after 300 s, without running any catch:
 // the step's claim is never released and its lease runs out.
+describe("QA's own fixes on a generated Kyron course", () => {
+  const startKyronRun = async (workspaceId = "ws-1") =>
+    startQaRun({ createdBy: "Tester", lesson: await saveLesson(workspaceId), snapshot: null, source: "kyron_mcp", target: "lesson" });
+  const typoFinding = (run: { findings: QaFinding[] }) =>
+    run.findings.find((finding) => finding.criterionId === "consistency.cross-field");
+
+  it("fixes a minor finding itself, once, and asks no one for human checks", async () => {
+    const kyron = fakeKyronSource(typoPacket());
+    const finished = await runToCompletion((await startKyronRun()).id);
+    const [revised] = await versionsOf(finished.lessonId);
+
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(kyron.narration()).toBe("Overfitting is when the model memorizes noise.");
+    expect(typoFinding(finished)).toMatchObject({ severity: "minor", status: "fixed", repairAttempts: 1 });
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+    expect(finished.revisionRounds).toBe(1);
+    expect(finished.humanChecks).toEqual([]);
+    expect(revised).toMatchObject({
+      author: "QA revision agent",
+      changes: [{ activityId: "intro", fieldPath: "narration", after: "Overfitting is when the model memorizes noise." }],
+    });
+  });
+
+  it("does not change a minor finding twice when its fix leaves it open", async () => {
+    const kyron = fakeKyronSource(typoPacket("Overfitting is when teh model memorizes teh noise."));
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(kyron.narration()).toBe("Overfitting is when the model memorizes teh noise.");
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      repairAttempts: 1,
+      escalationReason: "QA changed this once and does not change a minor finding twice.",
+    });
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("notes a minor finding QA cannot fix instead of escalating it", async () => {
+    const kyron = fakeKyronSource(typoPacket("[stuck] Overfitting is when teh model memorizes noise."));
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      proposalAttempted: true,
+      repairAttempts: 0,
+      escalationReason: "No automatic fix could be proposed.",
+    });
+    expect(finished.findings.some((finding) => finding.status === "escalated")).toBe(false);
+    expect(finished.events.some((event) => event.message.startsWith("Left the minor finding"))).toBe(true);
+    expect(kyron.narration()).toContain("teh model");
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("leaves a minor fix the independent check undid as it is, with its note, and does not try again", async () => {
+    mocks.verdict = "introduces_error";
+
+    const kyron = fakeKyronSource(typoPacket());
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(kyron.narration()).toBe("Overfitting is when teh model memorizes noise.");
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      repairAttempts: 1,
+      escalationReason: expect.stringContaining("independent check rejected the last fix"),
+    });
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("notes a minor finding when the revision round fails, and does not start it again", async () => {
+    mocks.reviseError = "The revision model is busy.";
+
+    const kyron = fakeKyronSource(typoPacket());
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      proposalAttempted: true,
+      repairAttempts: 0,
+      escalationReason: expect.stringContaining("Not applied:"),
+    });
+    expect(finished.revisionRounds).toBe(1);
+    expect(kyron.narration()).toContain("teh model");
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("leaves length and scene-setup minors alone", async () => {
+    mocks.realStructural = true;
+
+    const packet = fixedPacket();
+    const narration = "Training accuracy does not always improve unseen performance.";
+    const setup = { layout: "text_info", hasImage: false, generationFailed: false };
+    const scenes = [
+      { id: "s1", part: "lecture_video", title: "Accuracy", onScreenText: null, narration, hasVideo: false, ...setup },
+      { id: "s2", part: "lecture_video", title: "Empty", onScreenText: null, narration: null, hasVideo: false, ...setup },
+    ];
+
+    fakeKyronSource({
+      ...packet,
+      // Normal (900 seconds): the short video is far from its length target.
+      lesson: { ...packet.lesson, durationSeconds: 900 },
+      activities: [{ ...packet.activities[0], narration, scenes, readOnlyFields: ["narration", "onScreenText"] }],
+    });
+
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(finished.findings.find((finding) => finding.criterionId === "structure.scene-setup")).toMatchObject({
+      severity: "minor",
+      status: "open",
+      proposalAttempted: false,
+      repairAttempts: 0,
+    });
+    expect(finished.findings.find((finding) => finding.evaluator === "length")).toMatchObject({
+      severity: "minor",
+      status: "open",
+      proposalAttempted: false,
+      repairAttempts: 0,
+    });
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("fixes no minor finding once the course is approved", async () => {
+    const kyron = fakeKyronSource(typoPacket());
+    const run = await startKyronRun();
+
+    await untilDecide(run.id);
+    await repository.updateRun(run.id, (current) => ({
+      ...current,
+      renderApproval: {
+        status: "approved",
+        requestedAt: "2026-11-13T10:00:00.000Z",
+        snapshotId: current.snapshotId,
+        decidedBy: "Tester",
+        decidedAt: "2026-11-13T10:05:00.000Z",
+        rendersAllowed: 2,
+        renderingOff: true,
+      },
+    }));
+
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.narration()).toContain("teh model");
+    expect(typoFinding(finished)).toMatchObject({ status: "open", repairAttempts: 0, proposalAttempted: false });
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+  });
+
+  it("fixes minor findings only in the first revision round", async () => {
+    const kyron = fakeKyronSource(typoPacket());
+    const run = await startKyronRun();
+
+    await untilDecide(run.id);
+    await repository.updateRun(run.id, (current) => ({ ...current, revisionRounds: 1 }));
+
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.narration()).toContain("teh model");
+    expect(typoFinding(finished)).toMatchObject({ status: "open", repairAttempts: 0 });
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("fixes at most 10 minor findings in a run", async () => {
+    const packet = typoPacket();
+
+    fakeKyronSource({
+      ...packet,
+      activities: Array.from({ length: 12 }, (_, index) => ({ ...packet.activities[0], id: `a${index + 1}` })),
+    });
+
+    const finished = await runToCompletion((await startKyronRun()).id);
+    const typos = finished.findings.filter((finding) => finding.criterionId === "consistency.cross-field");
+
+    expect(typos).toHaveLength(12);
+    expect(typos.filter((finding) => finding.status === "fixed")).toHaveLength(10);
+    expect(typos.filter((finding) => finding.status === "open" && finding.repairAttempts === 0)).toHaveLength(2);
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+  });
+
+  it("fixes no minor finding once the run used half its token budget", async () => {
+    // The fidelity check alone uses 150 of 250 tokens.
+    process.env.QA_RUN_TOKEN_BUDGET = "250";
+
+    const kyron = fakeKyronSource(typoPacket());
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(kyron.narration()).toContain("teh model");
+    expect(typoFinding(finished)).toMatchObject({ status: "open", repairAttempts: 0 });
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("fixes no minor finding once the course used half its model budget", async () => {
+    mocks.budgetShare = 0.5;
+
+    const kyron = fakeKyronSource(typoPacket());
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(kyron.narration()).toContain("teh model");
+    expect(typoFinding(finished)).toMatchObject({ status: "open", repairAttempts: 0, proposalAttempted: false });
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("leaves minor findings out of a blocking fix once the course used half its model budget", async () => {
+    mocks.budgetShare = 0.5;
+
+    const kyron = fakeKyronSource(typoPacket("Increasing training accuracy always improves performance on teh unseen data."));
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(kyron.narration()).toBe("Increasing training accuracy does not always improve performance on teh unseen data.");
+    expect(finished.findings.find((finding) => finding.evaluator === "fidelity")).toMatchObject({ status: "fixed" });
+    // Not part of the round, so it has no note about a fix that was not applied.
+    expect(typoFinding(finished)).toMatchObject({ status: "open", repairAttempts: 0, escalationReason: null });
+    expect(finished.events.some((event) => event.message.startsWith("Left the minor finding"))).toBe(false);
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("asks for the course check, not blocked, when the course budget runs out before a minor fix is checked", async () => {
+    const budget = "This course reached its model budget ($1.0000 of $1.00).";
+    const kyron = fakeKyronSource(typoPacket());
+    const run = await startKyronRun();
+
+    await untilStep(run.id, "verify");
+    mocks.budgetProblem = budget;
+
+    const finished = await runToCompletion(run.id);
+
+    // The fix was written to Kyron; the independent check and re-check did not run.
+    expect(kyron.narration()).toBe("Overfitting is when the model memorizes noise.");
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(finished.renderApproval).toMatchObject({ status: "pending", snapshotId: finished.snapshotId });
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      proposalAttempted: true,
+      repairAttempts: 1,
+      proposedPatch: null,
+      escalationReason: `Applied, but not re-checked: ${budget}`,
+    });
+    expect(finished.usageByPurpose["qa.verify"]).toBeUndefined();
+    expect(finished).toMatchObject({ unverifiedChanges: [], patchedFields: [], revisionRounds: 1 });
+    expect(finished.events).toContainEqual(expect.objectContaining({ level: "warn", message: `Stopped QA's fixes: ${budget}` }));
+  });
+
+  it("asks for the course check when the run's token budget runs out while a minor fix is re-checked", async () => {
+    // 150 tokens at the decide step (under half), 400 once the fidelity re-check ran.
+    process.env.QA_RUN_TOKEN_BUDGET = "350";
+
+    const kyron = fakeKyronSource(typoPacket());
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(kyron.narration()).toBe("Overfitting is when the model memorizes noise.");
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(finished.renderApproval).toMatchObject({ status: "pending" });
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      repairAttempts: 1,
+      escalationReason: expect.stringMatching(/^Applied, but not re-checked: The run reached its token budget/),
+    });
+  });
+
+  it("does not loop when the course budget runs out before a minor fix is written", async () => {
+    const budget = "This course reached its model budget ($1.0000 of $1.00).";
+    const packet = typoPacket();
+    const kyron = fakeKyronSource({
+      ...packet,
+      activities: Array.from({ length: 12 }, (_, index) => ({ ...packet.activities[0], id: `a${index + 1}` })),
+    });
+    const run = await startKyronRun();
+
+    await untilStep(run.id, "revise");
+    // The budget stays spent, so any later revision round would stop here again.
+    mocks.budgetProblem = budget;
+
+    const kinds = await stepKindsToCompletion(run.id);
+    const finished = (await repository.getRun(run.id))!;
+    const typos = finished.findings.filter((finding) => finding.criterionId === "consistency.cross-field");
+
+    // The stopped revise, then one decide that asks for the course check.
+    expect(kinds).toEqual(["revise", "decide", "finalize"]);
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(finished.renderApproval).toMatchObject({ status: "pending" });
+    expect(finished.revisionRounds).toBe(1);
+    expect(finished.events.filter((event) => event.message.startsWith("Stopped QA's fixes"))).toHaveLength(1);
+    expect(kyron.narration()).toContain("teh model");
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+    // The round took on 10 of them; the other two were never part of it.
+    expect(
+      typos.filter((finding) => finding.proposalAttempted && finding.escalationReason === `Not applied: ${budget}`),
+    ).toHaveLength(10);
+    expect(typos.filter((finding) => !finding.proposalAttempted && finding.escalationReason === null)).toHaveLength(2);
+    expect(typos.every((finding) => finding.status === "open" && finding.repairAttempts === 0)).toBe(true);
+  });
+
+  it("still blocks when the budget runs out while a blocking finding is open", async () => {
+    const budget = "This course reached its model budget ($1.0000 of $1.00).";
+
+    fakeKyronSource(typoPacket("Increasing training accuracy always improves performance on teh unseen data."));
+
+    const run = await startKyronRun();
+
+    await untilStep(run.id, "verify");
+    mocks.budgetProblem = budget;
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("blocked");
+    expect(finished.stageMessage).toBe(budget);
+    expect(finished.renderApproval).toBeNull();
+    expect(finished.events.some((event) => event.message.startsWith("Stopped QA's fixes"))).toBe(false);
+  });
+
+  it("still blocks when the budget runs out during the re-checks of a blocking fix", async () => {
+    const budget = "This course reached its model budget ($1.0000 of $1.00).";
+    const kyron = fakeKyronSource(lessonPacket);
+    const run = await startKyronRun();
+
+    // The fidelity re-check already marked the major finding fixed.
+    await untilRecheck(run.id, "consistency");
+    expect(firstFinding((await repository.getRun(run.id))!)).toMatchObject({ status: "fixed", repairAttempts: 1 });
+    mocks.budgetProblem = budget;
+
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.narration()).toContain("does not always improve");
+    expect(finished.stage).toBe("blocked");
+    expect(finished.stageMessage).toBe(budget);
+    expect(finished.renderApproval).toBeNull();
+    expect(finished.events.some((event) => event.message.startsWith("Stopped QA's fixes"))).toBe(false);
+  });
+
+  it("keeps decide's note on a minor fix its re-check already reported again", async () => {
+    const budget = "This course reached its model budget ($1.0000 of $1.00).";
+
+    fakeKyronSource(typoPacket("Overfitting is when teh model memorizes teh noise."));
+
+    const run = await startKyronRun();
+    const written = typoFinding(await untilStep(run.id, "verify"));
+
+    expect(written?.proposedPatch).not.toBeNull();
+    // The consistency re-check reported it again on the changed course. Its
+    // patch stays when the quoted text did not change; that case is set here.
+    await untilRecheck(run.id, "alignment");
+    await repository.updateRun(run.id, (current) => ({
+      ...current,
+      findings: current.findings.map((finding) =>
+        finding.id === written?.id ? { ...finding, proposedPatch: written.proposedPatch } : finding,
+      ),
+    }));
+    expect(typoFinding((await repository.getRun(run.id))!)?.snapshotId).toBe((await repository.getRun(run.id))!.snapshotId);
+    mocks.budgetProblem = budget;
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(typoFinding(finished)).toMatchObject({
+      status: "open",
+      repairAttempts: 1,
+      escalationReason: "QA changed this once and does not change a minor finding twice.",
+    });
+  });
+
+  it("leaves a minor the course budget kept out of a failed revision round untouched", async () => {
+    mocks.budgetShare = 0.6;
+    mocks.reviseError = "The revision model is busy.";
+
+    fakeKyronSource(typoPacket("Increasing training accuracy always improves performance on teh unseen data."));
+
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    expect(finished.findings.find((finding) => finding.evaluator === "fidelity")).toMatchObject({
+      status: "escalated",
+      escalationReason: expect.stringContaining("Automatic revision failed"),
+    });
+    expect(typoFinding(finished)).toMatchObject({ status: "open", proposalAttempted: false, escalationReason: null });
+    expect(finished.revisionRounds).toBe(1);
+  });
+
+  it("stops retrying blocking findings after four revision rounds", async () => {
+    const kyron = fakeKyronSource(lessonPacket);
+    const run = await startKyronRun();
+
+    await untilDecide(run.id);
+    await repository.updateRun(run.id, (current) => ({ ...current, revisionRounds: 4 }));
+
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.narration()).toContain("always improves");
+    expect(firstFinding(finished)).toMatchObject({
+      status: "escalated",
+      repairAttempts: 0,
+      escalationReason: "Still open after 4 revision rounds, so QA stopped retrying.",
+    });
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+    expect(
+      finished.events.some((event) => event.message.includes("not fixed by QA: QA stops retrying after 4 revision rounds")),
+    ).toBe(true);
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("does not cap the revision rounds of a course setup", async () => {
+    const setup = fakeSetupSource({ learningObjective: "Understand overfitting." });
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "workspace_setup",
+      target: "course_setup",
+    });
+
+    await untilDecide(run.id);
+    await repository.updateRun(run.id, (current) => ({ ...current, revisionRounds: 4 }));
+
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("passed");
+    expect(firstFinding(finished)).toMatchObject({ status: "fixed" });
+    expect(setup.current().learningObjective).toBe("Explain how training and test accuracy reveal overfitting.");
+  });
+
+  it("ends a rendered course with a finding QA could not fix as passed, pointing to the QA record", async () => {
+    mocks.verdict = "introduces_error";
+    mocks.transcripts = ["Increasing training accuracy always improves performance on unseen data."];
+
+    const kyron = fakeKyronSource(lessonPacket, { video: true });
+    const run = await startKyronRun();
+    const reviewed = await runToCompletion(run.id);
+
+    expect(reviewed.stage).toBe("awaiting_approval");
+    expect(firstFinding(reviewed)).toMatchObject({ status: "escalated" });
+    expect(reviewed.events.some((event) => event.message.includes("finding(s) not fixed by QA after 2 fix attempts"))).toBe(true);
+
+    await approveRender(run.id, user);
+
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.renders()).toBe(1);
+    expect(finished.stage).toBe("passed");
+    expect(finished.stageMessage).toBe(
+      "Script and video narration checks passed. QA could not fix 1 finding(s); see the QA record.",
+    );
+    expect(finished.humanChecks).toEqual([]);
+  });
+
+  it("lets an admin waive what QA could not fix, never accept a change, and queues no escalation for it", async () => {
+    mocks.verdict = "introduces_error";
+    fakeKyronSource(lessonPacket);
+
+    const lessonRun = await runToCompletion((await startKyronRun()).id);
+    const finding = firstFinding(lessonRun);
+
+    expect(finding.status).toBe("escalated");
+
+    // A course setup's escalations are still queued for a decision.
+    mocks.verdict = "resolves";
+    fakeSetupSource({ learningObjective: "Explain overfitting.", description: "UNFIXABLE" });
+
+    const setupRun = await runToCompletion(
+      (
+        await startQaRun({
+          createdBy: "Tester",
+          lesson: await saveLesson("ws-2"),
+          snapshot: null,
+          source: "workspace_setup",
+          target: "course_setup",
+        })
+      ).id,
+    );
+
+    expect(setupRun.stage).toBe("escalated");
+    expect((await listEscalations()).map((escalation) => escalation.runId)).toEqual([setupRun.id]);
+    expect((await getQaMetrics(user)).domains.find((domain) => domain.domain === "cpe")?.pendingEscalations).toBe(1);
+
+    await expect(
+      decideFinding(lessonRun.id, finding.id, { outcome: "accepted", reason: "" }, user),
+    ).rejects.toBeInstanceOf(QaValidationError);
+
+    const waived = await decideFinding(lessonRun.id, finding.id, { outcome: "waived", reason: "Fine as it is." }, user);
+
+    expect(waived.run.findings.find((candidate) => candidate.id === finding.id)).toMatchObject({ status: "waived" });
+  });
+
+  it("queues a pasted lesson's escalation for a person, who can still accept its change", async () => {
+    // A generated course's finding QA could not fix is not queued.
+    mocks.verdict = "introduces_error";
+    fakeKyronSource(lessonPacket);
+
+    const kyronRun = await runToCompletion((await startKyronRun()).id);
+
+    expect(firstFinding(kyronRun).status).toBe("escalated");
+
+    mocks.verdict = "resolves";
+
+    const lesson = await saveLesson("ws-2");
+    const snapshot = await repository.saveSnapshot(
+      buildSnapshot({ createdBy: "Tester", lessonId: lesson.id, packet: lessonPacket, source: "manual" }),
+    );
+    const pastedRun = await runToCompletion(
+      (await startQaRun({ createdBy: "Tester", lesson, snapshot, source: "manual", target: "lesson" })).id,
+    );
+    const finding = firstFinding(pastedRun);
+
+    // The pasted lesson's finding ends escalated, waiting on a person.
+    await repository.updateRun(pastedRun.id, (current) => ({
+      ...current,
+      stage: "escalated",
+      findings: current.findings.map((candidate) =>
+        candidate.id === finding.id ? { ...candidate, status: "escalated", escalationReason: "Needs a person." } : candidate,
+      ),
+    }));
+
+    expect((await listEscalations()).map((escalation) => escalation.runId)).toEqual([pastedRun.id]);
+    expect((await getQaMetrics(user)).domains.find((domain) => domain.domain === "cpe")?.pendingEscalations).toBe(1);
+
+    const decided = await decideFinding(pastedRun.id, finding.id, { outcome: "accepted", reason: "" }, user);
+
+    expect(decided.run.findings.find((candidate) => candidate.id === finding.id)).toMatchObject({
+      status: "accepted",
+      decision: { outcome: "accepted" },
+    });
+    await expect(
+      decideFinding(kyronRun.id, firstFinding(kyronRun).id, { outcome: "accepted", reason: "" }, user),
+    ).rejects.toBeInstanceOf(QaValidationError);
+  });
+});
+
 describe("steps whose attempt never finished", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -1528,6 +2345,67 @@ function fixedPacket(): LessonPacket {
   };
 }
 
+// A lesson whose only problem is a minor typo ("teh"), which the fake
+// consistency check flags and the fake revision agent fixes once.
+function typoPacket(narration = "Overfitting is when teh model memorizes noise."): LessonPacket {
+  return { ...fixedPacket(), activities: [{ ...fixedPacket().activities[0], narration }] };
+}
+
+// Steps through a run until its next step decides what to fix.
+async function untilDecide(runId: string) {
+  return untilStep(runId, "decide");
+}
+
+// Steps through a run until its next step is of the given kind.
+async function untilStep(runId: string, kind: StoredQaRun["pendingSteps"][number]["kind"]) {
+  for (let step = 0; step < 30; step += 1) {
+    const run = await repository.getRun(runId);
+
+    if (run?.pendingSteps[0]?.kind === kind) {
+      return run;
+    }
+
+    await processNextStep(runId);
+  }
+
+  throw new Error(`The run never reached its ${kind} step.`);
+}
+
+// Steps through a run until its next step is the re-check of one evaluator
+// after QA's revision round.
+async function untilRecheck(runId: string, evaluator: string) {
+  for (let step = 0; step < 40; step += 1) {
+    const run = await repository.getRun(runId);
+    const next = run?.pendingSteps[0];
+
+    if (run && (run.revisionRounds ?? 0) > 0 && next?.kind === "check" && next.evaluator === evaluator) {
+      return run;
+    }
+
+    await processNextStep(runId);
+  }
+
+  throw new Error(`The run never reached its ${evaluator} re-check.`);
+}
+
+// Runs a run to the end and returns the kind of each step it processed.
+async function stepKindsToCompletion(runId: string) {
+  const kinds: string[] = [];
+
+  for (let step = 0; step < 60; step += 1) {
+    const run = await repository.getRun(runId);
+
+    if (!run || run.pendingSteps.length === 0) {
+      return kinds;
+    }
+
+    kinds.push(run.pendingSteps[0].kind);
+    await processNextStep(runId);
+  }
+
+  throw new Error("Run did not finish within 60 steps.");
+}
+
 async function runToCompletion(runId: string) {
   for (let step = 0; step < 60; step += 1) {
     const run = await repository.getRun(runId);
@@ -1594,6 +2472,8 @@ function fakeSetupSource(overrides: { learningObjective: string; description?: s
     readable: true,
     writable: true,
     supportsVideo: false,
+    writeBlockedBy: null,
+    videoBlockedBy: null,
     readLesson: async () =>
       buildSetupPacket(setup, [{ title: "Source", text: "Overfitting: training and test accuracy diverge." }]),
     readField: async (_lesson, _activityId, fieldPath) => String(setup[fields[fieldPath]] ?? ""),
@@ -1627,6 +2507,11 @@ function fakeKyronSource(
   // Whether the pipeline said each check's finished result would count.
   const resultCounts: Array<boolean | undefined> = [];
   let captionReads = 0;
+  let lessonReads = 0;
+  // Reads a person's course review asked for.
+  let reviewReads = 0;
+  // Thrown once by the next course read.
+  let readError: Error | null = null;
   const unused = async () => {
     throw new Error("not used");
   };
@@ -1636,7 +2521,21 @@ function fakeKyronSource(
     readable: true,
     writable: true,
     supportsVideo: video,
-    readLesson: async () => structuredClone(current),
+    writeBlockedBy: null,
+    videoBlockedBy: video ? null : "QA_KYRON_VIDEO",
+    readLesson: async (_lesson, options) => {
+      lessonReads += 1;
+      reviewReads += options?.forReview ? 1 : 0;
+
+      if (readError) {
+        const error = readError;
+
+        readError = null;
+        throw error;
+      }
+
+      return structuredClone(current);
+    },
     readField: async (_lesson, activityId, fieldPath) => {
       const activity = current.activities.find((candidate) => candidate.id === activityId);
 
@@ -1698,6 +2597,59 @@ function fakeKyronSource(
     setNarration: (value: string) => {
       current = { ...current, activities: current.activities.map((activity) => ({ ...activity, narration: value })) };
     },
+    lessonReads: () => lessonReads,
+    reviewReads: () => reviewReads,
+    failNextRead: (error: Error) => {
+      readError = error;
+    },
+    // The review copy Kyron's course gives from now on (QA's copy unchanged).
+    setReview: (review: KyronCourseReview) => {
+      current = { ...current, review };
+    },
+  };
+}
+
+// A small course review: one asset whose only scene is the template's
+// opening page, with a picture.
+function courseReview(): KyronCourseReview {
+  return {
+    lessonFields: [{ label: "Name", value: "Overfitting" }],
+    presentation: [{ label: "Slide template", value: "Custom background" }],
+    sections: [],
+    misconceptions: [],
+    vocabulary: [],
+    activities: [
+      {
+        id: "intro",
+        name: "Introduction",
+        kyronType: "introduction",
+        typeLabel: "Introduction",
+        sectionId: null,
+        script: null,
+        question: null,
+        explanation: null,
+        modelAnswer: null,
+        options: [],
+        modelAnswers: [],
+        questionBank: [],
+        knowledge: [],
+        scenes: [
+          {
+            id: "1",
+            part: "lecture_video",
+            partLabel: "Lecture video",
+            title: "Course opening page",
+            onScreenText: null,
+            narration: "Welcome.",
+            layout: "full_bleed_image",
+            avatarStyle: "invisible",
+            imageFit: "cover",
+            formatPage: "opening",
+            media: { hasPicture: true, generationFailed: false },
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -1726,6 +2678,24 @@ function fakeRevision(finding: QaFinding, snapshot: QaLessonSnapshot): Revision 
       rationale: "Replace nonsense with real narration.",
       protectedField: false,
     };
+  }
+
+  // A typo is fixed in the field it is in (its first occurrence only); text
+  // marked "[stuck]" gets no fix.
+  if (finding.criterionId === "consistency.cross-field" && finding.fieldPath) {
+    const text = readActivityField(activity, finding.fieldPath) ?? "";
+
+    return text.includes("[stuck]")
+      ? null
+      : {
+          findingIds: [finding.id],
+          activityId: activity.id,
+          fieldPath: finding.fieldPath,
+          currentValue: text,
+          proposedValue: text.replace("teh ", "the "),
+          rationale: "Fix the typo.",
+          protectedField: false,
+        };
   }
 
   const scene = activity.scenes?.find((candidate) => candidate.narration?.includes("always improves"));
@@ -1823,6 +2793,36 @@ function passing(evaluator: "structural" | "assessment" | "consistency" | "align
     findings: [],
     usage: [],
   });
+}
+
+// Flags a "teh" typo in an activity's narration as a minor finding: a
+// problem QA fixes itself on a generated Kyron course.
+async function fakeConsistency({ activityIds, snapshot }: EvaluationInput): Promise<EvaluationOutput> {
+  const activities = snapshot.activities.filter((activity) => !activityIds || activityIds.includes(activity.id));
+  const typo = (activity: QaActivity) => Boolean(activity.narration?.includes("teh "));
+
+  return {
+    checks: activities.map((activity) => ({
+      criterionId: "consistency.cross-field",
+      evaluator: "consistency",
+      activityId: activity.id,
+      status: typo(activity) ? "fail" : "pass",
+      summary: "",
+    })),
+    findings: activities.filter(typo).map((activity) => ({
+      criterionId: "consistency.cross-field",
+      evaluator: "consistency",
+      activityId: activity.id,
+      fieldPath: "narration",
+      severity: "minor",
+      observedText: activity.narration,
+      expectedBehavior: "No typos.",
+      rationale: "A typo.",
+      evidence: [],
+      retest: "Re-check.",
+    })),
+    usage: [],
+  };
 }
 
 async function fakeFidelity({ activityIds, snapshot }: EvaluationInput): Promise<EvaluationOutput> {

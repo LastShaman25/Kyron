@@ -3,6 +3,8 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 
 import type {
+  KyronCourseReview,
+  KyronReviewScene,
   QaActivity,
   QaActivityType,
   QaLessonContent,
@@ -65,6 +67,17 @@ export function activityFieldPaths(activity: QaActivity): string[] {
   ];
 
   return paths.filter((fieldPath) => !readOnly.has(fieldPath));
+}
+
+// Whether a field path names an activity text QA may write: a standard text
+// field, a scene's text or a vocabulary term. A scene's setup ("scenes.<id>.setup")
+// is not one; QA cannot change pictures or layouts.
+export function isActivityFieldPath(fieldPath: string): boolean {
+  return (
+    (PATCHABLE_ACTIVITY_FIELDS as readonly string[]).includes(fieldPath) ||
+    SCENE_FIELD.test(fieldPath) ||
+    TERM_FIELD.test(fieldPath)
+  );
 }
 
 export function readLessonField(lesson: QaLessonContent, fieldPath: string): string | null {
@@ -179,6 +192,9 @@ export function buildSnapshot({
     activities: packet.activities,
     references: packet.references,
     missingFields: findMissingFields(packet),
+    // Kept beside QA's copy, which (and whose hash) stays as it was, so
+    // approvals given before the review was kept still match.
+    ...(packet.review ? { review: packet.review, reviewHash: reviewFingerprint(packet.review) } : {}),
   };
 }
 
@@ -192,6 +208,37 @@ export function hashPacket(packet: LessonPacket): string {
       }),
     )
     .digest("hex");
+}
+
+// The course a person approves, without what Kyron changes on its own (each
+// scene's picture and generation flags; render state and Kyron's editor
+// state are not in the review at all). A different fingerprint means the
+// content or scenes changed. Keys are sorted, so the same review always gives
+// the same fingerprint, however it was stored.
+export function reviewFingerprint(review: KyronCourseReview): string {
+  const content = {
+    ...review,
+    activities: review.activities.map((activity) => ({
+      ...activity,
+      scenes: activity.scenes.map((scene) => {
+        const settled: Partial<KyronReviewScene> = { ...scene };
+
+        delete settled.media;
+
+        return settled;
+      }),
+    })),
+  };
+
+  return createHash("sha256").update(sortedJson(content)).digest("hex");
+}
+
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    typeof item === "object" && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+      : item,
+  );
 }
 
 export function readActivityField(

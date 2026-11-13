@@ -50,8 +50,15 @@ export async function applyVideoFormatForLesson(lesson: QaLesson): Promise<QaVid
       );
     }
 
-    if (!(await resolveContentSource("kyron_mcp", lesson)).writable) {
-      return result("skipped", "QA may not change this Kyron draft (QA_KYRON_WRITES), so the format was not applied.");
+    const source = await resolveContentSource("kyron_mcp", lesson);
+
+    if (!source.writable) {
+      return result(
+        "skipped",
+        source.writeBlockedBy === "kyron_access"
+          ? "The Kyron connection has no write permission, so the format was not applied. The admin can reconnect Kyron on the Kyron page."
+          : "QA may not change this Kyron draft (QA_KYRON_WRITES), so the format was not applied.",
+      );
     }
 
     const spec = VIDEO_FORMAT_SPECS[format];

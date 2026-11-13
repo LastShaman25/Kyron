@@ -86,7 +86,8 @@ export function courseSteps({
       detail: !approved
         ? "Renders after your approval"
         : approval?.renderingOff
-          ? "Rendering is turned off"
+          ? // Rendering may be on by now; such a course renders only when a person asks.
+            "Approved while rendering was off"
           : renderFailed
             ? "The render did not finish"
             : lessonRun?.media?.status === "checked"

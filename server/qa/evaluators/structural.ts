@@ -127,10 +127,11 @@ export async function evaluateStructure({
           quote: `${problem.label}: ${problem.message}`,
         }),
         // QA cannot add pictures or regenerate scenes (that would render), so a
-        // blocking setup problem goes straight to the person's review.
+        // blocking setup problem is listed as not fixed by QA and left for the
+        // person's check of the content and scenes.
         ...(problem.severity === "major"
           ? {
-              escalationReason: `${problem.label}: ${problem.message} Fix it in Kyron Studio, or approve anyway.`,
+              escalationReason: `${problem.label}: ${problem.message} QA cannot add pictures or regenerate scenes, so this is left for your check of the content and scenes.`,
             }
           : {}),
       })),

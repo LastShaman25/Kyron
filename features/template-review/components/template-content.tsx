@@ -3,10 +3,12 @@ import { CheckCircle2, Circle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { assetAnchor, type ReportTopic } from "@/features/template-review/report";
+import { sceneSetupLine } from "@/features/template-review/scene-setup";
 import type { QaActivity, QaRunDetailResponse } from "@/types/api";
 
 // The course as QA last checked it, grouped by topic: every asset's scenes
-// (setup, title, on-screen text, narration) and questions.
+// (setup, title, on-screen text, narration) and questions. The fallback for
+// checks that have no full copy of the course (course-review.tsx).
 export function TemplateContent({ detail, topics }: { detail: QaRunDetailResponse; topics: ReportTopic[] }) {
   const activities = new Map((detail.snapshot?.activities ?? []).map((activity) => [activity.id, activity]));
 
@@ -35,28 +37,14 @@ export function TemplateContent({ detail, topics }: { detail: QaRunDetailRespons
   );
 }
 
-const LAYOUT_LABELS: Record<string, string> = {
-  intro: "Title",
-  image_info: "Picture and text",
-  full_bleed_image: "Full picture",
-  big_point__question: "Big point",
-  text_info: "Text",
-};
-
 // How Kyron set the scene up: its layout, the avatar, and the picture.
 function sceneSetup(scene: NonNullable<QaActivity["scenes"]>[number]): string | null {
-  if (scene.layout === undefined) {
-    return null;
-  }
-
-  return [
-    `Layout: ${scene.layout ? (LAYOUT_LABELS[scene.layout] ?? scene.layout.replace(/_+/g, " ")) : "none"}`,
-    scene.avatarStyle ? `Avatar: ${scene.avatarStyle === "invisible" ? "hidden" : scene.avatarStyle}` : null,
-    `Picture: ${scene.hasImage ? "yes" : "no"}`,
-    scene.generationFailed ? "Kyron could not generate this scene" : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  return sceneSetupLine({
+    layout: scene.layout,
+    avatarStyle: scene.avatarStyle,
+    hasPicture: scene.hasImage,
+    generationFailed: scene.generationFailed,
+  });
 }
 
 function AssetBlock({ activity, kindLabel }: { activity: QaActivity; kindLabel: string }) {

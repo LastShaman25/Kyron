@@ -10,21 +10,26 @@ import type {
   KyronContentActivity,
   KyronContentField,
   KyronContentScene,
-  KyronContentSection,
   KyronDraftContentResponse,
   KyronFieldAccess,
 } from "@/types/api";
 
+import {
+  label,
+  lessonFieldValues,
+  lessonMisconceptions,
+  listIds,
+  mapSection,
+  presentation,
+  readId,
+  records,
+  sceneRecords,
+  sortedSections,
+  vocabularyItems,
+} from "./records";
+
 const MAX_ACTIVITIES = 200;
 const PAGE_SIZE = 100;
-const VIDEO_PARTS = [
-  "lecture_video",
-  "question_video",
-  "wait_video",
-  "activity_question_video",
-  "activity_wait_video",
-  "analysis_wait_video",
-] as const;
 const TOOLS_CALLED = [
   "get_lesson_collection",
   "get_lesson",
@@ -35,7 +40,6 @@ const TOOLS_CALLED = [
   "list_vocabulary_items",
   "validate_lesson",
 ];
-const URL_LIKE = /^(https?:|data:)/i;
 
 // Everything the read-only tools return for one draft, before mapping.
 export type KyronDraftRecords = {
@@ -101,7 +105,7 @@ export function mapDraftContent(
     readAt,
     lessonFields: lessonFields(lesson),
     presentation: presentation(lesson),
-    misconceptions: misconceptions(lesson),
+    misconceptions: lessonMisconceptions(lesson),
     sections: sortedSections(records.sections).map(mapSection),
     activities: records.activities.map(mapActivity),
     vocabulary: vocabulary(records.vocabulary),
@@ -111,67 +115,9 @@ export function mapDraftContent(
 }
 
 function lessonFields(lesson: Record<string, unknown>): KyronContentField[] {
-  const minutes = typeof lesson.intended_time === "number" && lesson.intended_time > 0
-    ? `${Math.round(lesson.intended_time / 60)} min`
-    : null;
-
-  return [
-    lessonField("lesson.title", "Name", readString(lesson, "name")),
-    readField("Description", readString(lesson, "description")),
-    lessonField("lesson.audience", "Audience", readString(lesson, "audience")),
-    lessonField("lesson.objective", "Objective", readString(lesson, "objective")),
-    readField("Intended time", minutes),
-    readField("Lesson type", label(readString(lesson, "lesson_type"))),
-  ];
-}
-
-// Settings Kyron returns that the QA agent does not check.
-function presentation(lesson: Record<string, unknown>): Array<{ label: string; value: string }> {
-  const voice = asRecord(lesson.tts_voice) ?? {};
-  const avatar = readString(lesson, "avatar_display_name");
-  const items: Array<[string, string | null]> = [
-    ["Avatar", avatar ? `${avatar}${lesson.avatar_visible === false ? " (hidden)" : ""}` : null],
-    ["Voice", [readString(voice, "label"), readString(voice, "provider")].filter(Boolean).join(" · ") || null],
-    ["Accent", readString(asRecord(lesson.tts_accent) ?? {}, "accent")],
-    ["Slide template", label(readString(lesson, "slide_template"))],
-    ["Primary color", readString(lesson, "primary_color")],
-    ["Slide text color", readString(lesson, "slide_text_color")],
-    ["Logo on scenes", yesNo(lesson.should_scenes_show_logo)],
-    ["Subtitle languages", readStrings(lesson, "subtitle_languages").join(", ") || null],
-    ["Language", readString(lesson, "locale")],
-    ["Grading", label(readString(lesson, "grading_scheme"))],
-    ["Question attempts", typeof lesson.question_attempts === "number" ? String(lesson.question_attempts) : null],
-    ["AI assistant muted", yesNo(lesson.mute_ai_assistant)],
-    ["Editor stage", label(readString(lesson, "creation_stage"))],
-    ["Unpublished changes", yesNo(lesson.has_unpublished_changes)],
-  ];
-
-  return items.flatMap(([itemLabel, value]) => (value && !URL_LIKE.test(value) ? [{ label: itemLabel, value }] : []));
-}
-
-function misconceptions(lesson: Record<string, unknown>): KyronDraftContentResponse["misconceptions"] {
-  return records(lesson.lesson_misconceptions).flatMap((item) => {
-    const name = readString(item, "name");
-
-    return name
-      ? [{ name, description: readString(item, "description"), targetActivityId: readId(item.target_activity_id) }]
-      : [];
-  });
-}
-
-function mapSection(section: Record<string, unknown> & { id: number }, index: number): KyronContentSection {
-  return {
-    id: section.id,
-    position: typeof section.position === "number" ? section.position : index + 1,
-    topic: readString(section, "topic"),
-    objectives: readStrings(section, "structured_learning_objectives"),
-    understandings: readStrings(section, "enduring_understandings"),
-    essentialQuestions: records(section.essential_questions).flatMap((item) => {
-      const question = readString(item, "question");
-
-      return question ? [question] : [];
-    }),
-  };
+  return lessonFieldValues(lesson).map(({ fieldPath, label: fieldLabel, value }) =>
+    fieldPath ? lessonField(fieldPath, fieldLabel, value) : readField(fieldLabel, value),
+  );
 }
 
 function mapActivity(record: unknown): KyronContentActivity {
@@ -186,7 +132,7 @@ function mapActivity(record: unknown): KyronContentActivity {
     access: accessFor(fieldPath, editable),
   });
   const isChoice = (qaActivity.question?.options.length ?? 0) > 0;
-  const layouts = sceneLayouts(raw);
+  const scenes = sceneRecords(raw);
   const fields = [
     activity.content ? field("narration", activity.scenes.length > 0 ? "Script (kept in step with the scenes)" : "Script", activity.content) : null,
     activity.question ? field("question.prompt", "Question", activity.question) : null,
@@ -203,19 +149,23 @@ function mapActivity(record: unknown): KyronContentActivity {
     kyronStatus: readString(raw, "status") ?? null,
     failedVideoParts: failedParts(raw).parts,
     fields: fields.filter((item): item is KyronContentField => item !== null),
-    scenes: activity.scenes.map((scene): KyronContentScene => ({
-      id: scene.id,
-      part: scene.part,
-      partLabel: label(scene.part) ?? scene.part,
-      layout: label(layouts.get(scene.id) ?? null),
-      fields: [
-        field(`scenes.${scene.id}.title`, "Title", scene.title || null),
-        field(`scenes.${scene.id}.onScreenText`, "On-screen text", scene.text || null),
-        field(`scenes.${scene.id}.narration`, "Narration", scene.narration || null),
-      ],
-      hasVideo: scene.hasVideo,
-      hasCaptions: scene.captionsUrl !== null,
-    })),
+    scenes: activity.scenes.map((scene): KyronContentScene => {
+      const sceneRecord = scenes.get(scene.id);
+
+      return {
+        id: scene.id,
+        part: scene.part,
+        partLabel: label(scene.part) ?? scene.part,
+        layout: label(sceneRecord ? readString(sceneRecord, "scene_layout") : null),
+        fields: [
+          field(`scenes.${scene.id}.title`, "Title", scene.title || null),
+          field(`scenes.${scene.id}.onScreenText`, "On-screen text", scene.text || null),
+          field(`scenes.${scene.id}.narration`, "Narration", scene.narration || null),
+        ],
+        hasVideo: scene.hasVideo,
+        hasCaptions: scene.captionsUrl !== null,
+      };
+    }),
     options: activity.responses.map((response) => ({
       id: String(response.id ?? ""),
       text: response.text,
@@ -232,9 +182,7 @@ function mapActivity(record: unknown): KyronContentActivity {
 }
 
 function vocabulary(value: unknown): KyronDraftContentResponse["vocabulary"] {
-  const items = Array.isArray(value) ? value : asRecord(value)?.vocabulary_items;
-
-  return records(items).flatMap((item) => {
+  return vocabularyItems(value).flatMap((item) => {
     const id = readId(item.id);
     const term = readString(item, "term");
 
@@ -278,63 +226,6 @@ function lessonField(fieldPath: string, fieldLabel: string, value: string | null
 
 function readField(fieldLabel: string, value: string | null): KyronContentField {
   return { key: null, label: fieldLabel, value, access: "qa_reads" };
-}
-
-function sceneLayouts(activity: Record<string, unknown>): Map<string, string | null> {
-  return new Map(
-    VIDEO_PARTS.flatMap((part) =>
-      records(asRecord(activity[part])?.scenes).map((scene) => [String(scene.id), readString(scene, "scene_layout")] as const),
-    ),
-  );
-}
-
-type SectionRecord = Record<string, unknown> & { id: number };
-
-function sortedSections(value: unknown): SectionRecord[] {
-  const items = records(asRecord(value)?.lesson_sections);
-
-  return items
-    .flatMap((item): SectionRecord[] => {
-      const id = readId(item.id);
-
-      return id ? [{ ...item, id }] : [];
-    })
-    .sort((left, right) => Number(left.position ?? 0) - Number(right.position ?? 0));
-}
-
-function listIds(value: unknown): number[] {
-  return records(value).flatMap((item) => {
-    const id = readId(item.id);
-
-    return id ? [id] : [];
-  });
-}
-
-function records(value: unknown): Array<Record<string, unknown>> {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.flatMap((item) => {
-    const record = asRecord(item);
-
-    return record ? [record] : [];
-  });
-}
-
-// "clarifying_conversation" → "Clarifying conversation".
-function label(value: string | null): string | null {
-  const text = value?.replace(/_/g, " ").trim();
-
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : null;
-}
-
-function yesNo(value: unknown): string | null {
-  return typeof value === "boolean" ? (value ? "Yes" : "No") : null;
-}
-
-function readId(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 function invalid(detail: string): KyronMcpError {

@@ -10,12 +10,17 @@ course drafts.
 2. Plan                   – AI drafts the outcome, audience, title, description, asset type and length
                             (Brief / Normal / Detailed); review and edit, then create the Kyron draft
 3. Build & QA check       – Kyron builds the course; the CPE or Stevens template is applied; QA checks the
-                            content and scene setup and applies its fixes automatically
-4. Check content & scenes – /drafts/[id]/review shows every scene (setup, on-screen text, narration) by topic
-                            and the module report; approve to start rendering (uses Kyron credits)
+                            content and scene setup and applies its fixes automatically (minor ones too);
+                            nothing waits on a person until step 4
+4. Check content & scenes – /drafts/[id]/review shows the course content only: lesson, presentation (with the
+                            video format), assets by topic with every scene, vocabulary and misconceptions;
+                            approving it is the only decision a person makes and starts rendering (uses Kyron
+                            credits)
 5. Render video           – Kyron renders; QA checks the narration
 
 "Template" means only the CPE or Stevens pages (background, opening, closing); Kyron's output is "the course".
+QA's results (fixes with before/after, what QA could not fix, topic video lengths, the video format result,
+the approval and render status, references) are on the QA record, /qa/runs/[id].
 ```
 
 Length targets per content type (minutes), checked by QA:
@@ -93,8 +98,15 @@ returns `text/plain`, so serve the same gist through a JSON-serving mirror (for
 example `https://gist.githack.com/USER/GIST_ID/raw/kyron-client.json`) or
 GitHub Pages, and use that address as both `client_id` and
 `KYRON_OAUTH_CLIENT_ID`. The app asks for `read write`; choose **Reconnect**
-after upgrading so QA can write fixes. `QA_KYRON_WRITES` (default `test-only`)
-and `QA_KYRON_VIDEO` (default `off`) control what QA may change.
+after upgrading so QA can write fixes. `QA_KYRON_WRITES` and `QA_KYRON_VIDEO`
+control what QA may change and render: `off`, `test-only` (drafts named
+"[QA Test] …") or `all`. Both default to `all` when unset; rendering also needs
+writes, and a course renders only after a person approves its content and
+scenes. An explicit value wins over the default, so `QA_KYRON_VIDEO=off` stays
+the kill switch: to render, set it to `all` or delete the line in `.env.local`
+and in Vercel Production (then redeploy). A course approved while rendering
+was off does not render by itself; its page offers **Render now (uses Kyron
+credits)** once rendering is on.
 
 ### Model calls (Vercel AI Gateway)
 
@@ -219,12 +231,15 @@ Known gaps:
 ## Main routes
 
 - `/sign-in`: access-code sign-in
-- `/qa`: QA agent checks, production jobs (`/qa/production`), escalations, defects (`/qa/defects`) and rubrics
+- `/qa`: QA agent checks, production jobs (`/qa/production`), escalations (course setups only), defects (`/qa/defects`) and rubrics;
+  each run's QA record is `/qa/runs/[id]`
 - `/kyron`: admin Kyron MCP connection, course content and QA revisions (`/kyron/content`), and the tool catalog (`/kyron/tools`)
 - `/drafts`: workspace management and status filters
 - `/drafts/new`: start a draft from one prompt box and its files; sending it
   opens the plan, which is drafted automatically
 - `/drafts/[id]`: generate, edit, submit, and monitor a draft
+- `/drafts/[id]/review`: Check content & scenes: the course content to approve
+  before its videos are rendered
 - `/sources`: upload and manage reusable source files
 - `/batches`: create and manage one workspace per selected source file
 - `/design-preview`: static fake-data UI reference; it is not a real workflow

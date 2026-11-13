@@ -44,7 +44,7 @@ export function QaRunSummary({
         }
         eyebrow={
           <span className="flex flex-wrap items-center gap-2">
-            <StageBadge stage={run.stage} />
+            <StageBadge run={run} stage={run.stage} />
             <Badge variant={run.rubricApproved ? "neutral" : "warning"}>
               Rubric {run.rubricVersion}
               {run.rubricApproved ? "" : " (draft)"}

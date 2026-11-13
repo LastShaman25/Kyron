@@ -5,8 +5,9 @@ import {
   updateDraftWorkspace,
 } from "@/server/drafts/workspaces/repository";
 import { getKyronLessonCollection } from "@/server/kyron/client";
+import { mapCourseReview } from "@/server/kyron-content/course-review";
 import { hasKyronWriteAccess } from "@/server/kyron-mcp/service";
-import type { DraftWorkspace, QaContentSourceKind, QaLesson } from "@/types/api";
+import type { DraftWorkspace, QaContentSourceKind, QaKyronBlock, QaLesson } from "@/types/api";
 
 import {
   buildSetupPacket,
@@ -16,10 +17,11 @@ import {
 } from "./course-setup-fields";
 import {
   mapKyronLesson,
+  parseKyronLessonData,
   readKyronCaptions,
   readKyronField,
   readKyronFailedVideos,
-  readKyronLessonData,
+  readKyronLessonRecords,
   readKyronRenderStatus,
   requestKyronRender,
   writeKyronField,
@@ -55,7 +57,13 @@ export type LessonContentSource = {
   readable: boolean;
   writable: boolean;
   supportsVideo: boolean;
-  readLesson(lesson: QaLesson): Promise<LessonPacket>;
+  // Why a Kyron course may not be written or rendered (null when it may, and
+  // on sources that never are), so messages send the admin to the right fix.
+  writeBlockedBy: QaKyronBlock | null;
+  videoBlockedBy: QaKyronBlock | null;
+  // forReview: read because a person opened the course to check it, not for
+  // QA's own work (only the log label differs).
+  readLesson(lesson: QaLesson, options?: { forReview?: boolean }): Promise<LessonPacket>;
   readField(lesson: QaLesson, activityId: string, fieldPath: string): Promise<string | null>;
   writeField(lesson: QaLesson, activityId: string, fieldPath: string, value: string): Promise<void>;
   requestVideo(lesson: QaLesson): Promise<string>;
@@ -80,8 +88,8 @@ export class ContentSourceUnavailableError extends Error {
   }
 }
 
-// Whether a source may write or render depends on the lesson (test content
-// only, unless widened) and on the Kyron sign-in, so it is resolved per run.
+// Whether a source may write or render depends on the switches, the lesson
+// (when a switch is "test-only") and the Kyron sign-in, so it is resolved per run.
 export async function resolveContentSource(
   kind: QaContentSourceKind,
   lesson: QaLesson,
@@ -92,12 +100,34 @@ export async function resolveContentSource(
     case "workspace_setup":
       return workspaceSetupSource;
     case "kyron_mcp": {
-      const writable = allowedFor(lesson, "QA_KYRON_WRITES", "test-only") && (await hasKyronWriteAccess());
+      // A switch is named before the Kyron connection: it is the admin's own
+      // choice, and reconnecting Kyron would not lift it.
+      const writeBlockedBy: QaKyronBlock | null = !allowedFor(lesson, "QA_KYRON_WRITES")
+        ? "QA_KYRON_WRITES"
+        : (await hasKyronWriteAccess())
+          ? null
+          : "kyron_access";
 
-      return kyronSource({ writable, video: writable && allowedFor(lesson, "QA_KYRON_VIDEO", "off") });
+      // Rendering needs writes too. Even when allowed, nothing renders until a
+      // person approves the course's content and scenes.
+      return kyronSource({
+        writeBlockedBy,
+        videoBlockedBy: allowedFor(lesson, "QA_KYRON_VIDEO") ? writeBlockedBy : "QA_KYRON_VIDEO",
+      });
     }
   }
 }
+
+// Why a Kyron course is not rendered, in a sentence that sends the admin to
+// the right fix: a site switch, or reconnecting Kyron.
+export function videoOffReason(cause: QaKyronBlock | null): string {
+  return cause === "kyron_access"
+    ? `Video rendering is off: ${NO_KYRON_WRITE_ACCESS}`
+    : `Video rendering is turned off${cause ? ` on this site (${cause})` : ""}.`;
+}
+
+const NO_KYRON_WRITE_ACCESS =
+  "the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.";
 
 // The course setup lives in the launcher's own workspace, so the agent can
 // read it with its source material and apply fixes before Kyron generation.
@@ -106,6 +136,8 @@ const workspaceSetupSource: LessonContentSource = {
   readable: true,
   writable: true,
   supportsVideo: false,
+  writeBlockedBy: null,
+  videoBlockedBy: null,
   async readLesson(lesson) {
     const workspace = await requireWorkspace(lesson);
 
@@ -145,6 +177,8 @@ const manualSource: LessonContentSource = {
   readable: false,
   writable: false,
   supportsVideo: false,
+  writeBlockedBy: null,
+  videoBlockedBy: null,
   readLesson: unsupported("Pasted lesson content is replaced by pasting it again."),
   readField: unsupported("Pasted lesson content cannot be read field by field."),
   writeField: unsupported("Pasted lesson content cannot be changed by the agent."),
@@ -156,15 +190,26 @@ const manualSource: LessonContentSource = {
 // The generated lesson in Kyron, read and changed through Kyron MCP. Fixes
 // are written scene by scene with Kyron's lock version; video is rendered by
 // Kyron and checked through its captions.
-function kyronSource({ video, writable }: { video: boolean; writable: boolean }): LessonContentSource {
+function kyronSource({
+  videoBlockedBy,
+  writeBlockedBy,
+}: {
+  videoBlockedBy: QaKyronBlock | null;
+  writeBlockedBy: QaKyronBlock | null;
+}): LessonContentSource {
   return {
     kind: "kyron_mcp",
     readable: true,
-    writable,
-    supportsVideo: video,
-    async readLesson(lesson) {
+    writable: writeBlockedBy === null,
+    supportsVideo: videoBlockedBy === null,
+    writeBlockedBy,
+    videoBlockedBy,
+    // One read gives both QA's packet and the person's review copy, so both
+    // describe the same state of the course.
+    async readLesson(lesson, options) {
       const draftId = requireDraftId(lesson);
-      const data = await readKyronLessonData(draftId);
+      const records = await readKyronLessonRecords(draftId, options?.forReview ? "review.view" : "qa.read");
+      const data = parseKyronLessonData(records);
 
       if (data.status !== "done") {
         throw new ContentSourceUnavailableError(
@@ -172,21 +217,23 @@ function kyronSource({ video, writable }: { video: boolean; writable: boolean })
         );
       }
 
-      return { ...mapKyronLesson(data), references: await workspaceReferences(lesson) };
+      return { ...mapKyronLesson(data), review: mapCourseReview(records), references: await workspaceReferences(lesson) };
     },
     readField: (lesson, activityId, fieldPath) => readKyronField(requireDraftId(lesson), activityId, fieldPath),
     async writeField(lesson, activityId, fieldPath, value) {
-      if (!writable) {
-        throw new ContentSourceUnavailableError(
-          "Writing to this Kyron draft is not allowed (Kyron write permission or QA_KYRON_WRITES).",
-        );
+      if (writeBlockedBy === "kyron_access") {
+        throw new ContentSourceUnavailableError(`Writing to this Kyron draft is not allowed: ${NO_KYRON_WRITE_ACCESS}`);
+      }
+
+      if (writeBlockedBy) {
+        throw new ContentSourceUnavailableError(`Writing to this Kyron draft is turned off on this site (${writeBlockedBy}).`);
       }
 
       await writeKyronField(requireDraftId(lesson), activityId, fieldPath, value);
     },
     async requestVideo(lesson) {
-      if (!video) {
-        throw new ContentSourceUnavailableError("Kyron video rendering is turned off (QA_KYRON_VIDEO).");
+      if (videoBlockedBy) {
+        throw new ContentSourceUnavailableError(videoOffReason(videoBlockedBy));
       }
 
       return requestKyronRender(requireDraftId(lesson));
@@ -264,9 +311,11 @@ async function withKyronReason(draftId: number, message: string): Promise<string
 }
 
 // QA_KYRON_WRITES / QA_KYRON_VIDEO: "off", "test-only" (drafts named
-// "[QA Test] …") or "all".
-function allowedFor(lesson: QaLesson, variable: string, fallback: "off" | "test-only"): boolean {
-  const mode = process.env[variable]?.trim() || fallback;
+// "[QA Test] …") or "all". Unset or empty means "all" (since Nov 13, 2026):
+// QA fixes every course and renders it once a person approves it. An explicit
+// "off" stays the kill switch, and any other value counts as off.
+function allowedFor(lesson: QaLesson, variable: "QA_KYRON_WRITES" | "QA_KYRON_VIDEO"): boolean {
+  const mode = process.env[variable]?.trim() || "all";
 
   if (mode === "all") {
     return true;

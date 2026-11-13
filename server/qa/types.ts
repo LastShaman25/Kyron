@@ -1,4 +1,5 @@
 import type {
+  KyronCourseReview,
   QaActivity,
   QaContentVersionDetail,
   QaEvaluatorId,
@@ -48,6 +49,10 @@ export type StoredQaRun = QaRun & {
   // Claims since the run was last released. Two in a row mean the earlier
   // attempt never finished (stopped by the platform or past its lease).
   claimsWithoutRelease?: number;
+  // Revision rounds run so far (failed ones included). Kyron lesson runs fix
+  // minor findings only in the first round and stop retrying after a cap, so
+  // fix-and-recheck can never loop.
+  revisionRounds?: number;
 };
 
 // What a content source keeps between the status checks of one render. For
@@ -77,6 +82,9 @@ export type LessonPacket = {
   lesson: QaLessonContent;
   activities: QaActivity[];
   references: QaReference[];
+  // Kyron courses: the full course for the person's review, from the same
+  // read. Not part of QA's content hash.
+  review?: KyronCourseReview;
 };
 
 export type QaRubricApproval = {

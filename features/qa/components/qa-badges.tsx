@@ -5,10 +5,14 @@ import {
   severityDisplay,
   stageDisplay,
 } from "@/features/qa/labels";
-import type { QaCheckStatus, QaFindingStatus, QaRunStage, QaSeverity } from "@/types/api";
+import type { QaCheckStatus, QaFindingStatus, QaRun, QaRunStage, QaSeverity } from "@/types/api";
 
-export function StageBadge({ stage }: { stage: QaRunStage }) {
-  const { label, variant } = stageDisplay(stage);
+type RunKind = Pick<QaRun, "source" | "target">;
+
+// The run names an escalation: "Not fixed by QA" on a generated Kyron
+// course, "Needs decision" on a pasted lesson or a course setup.
+export function StageBadge({ stage, run }: { stage: QaRunStage; run?: RunKind }) {
+  const { label, variant } = stageDisplay(stage, run);
 
   return <Badge variant={variant}>{label}</Badge>;
 }
@@ -19,8 +23,8 @@ export function CheckStatusBadge({ status }: { status: QaCheckStatus }) {
   return <Badge variant={variant}>{label}</Badge>;
 }
 
-export function FindingStatusBadge({ status }: { status: QaFindingStatus }) {
-  const { label, variant } = findingStatusDisplay(status);
+export function FindingStatusBadge({ status, run }: { status: QaFindingStatus; run?: RunKind }) {
+  const { label, variant } = findingStatusDisplay(status, run);
 
   return <Badge variant={variant}>{label}</Badge>;
 }

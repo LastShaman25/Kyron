@@ -10,9 +10,10 @@ import {
   hashPacket,
   parseLessonPacket,
   readActivityField,
+  reviewFingerprint,
   writeActivityField,
 } from "@/server/qa/snapshot";
-import type { QaRubricPack } from "@/types/api";
+import type { KyronCourseReview, QaRubricPack } from "@/types/api";
 
 const rubric = { criteria: [] } as unknown as QaRubricPack;
 
@@ -42,6 +43,31 @@ describe("lesson packet parsing", () => {
     expect(snapshot.references).toHaveLength(1);
     expect(snapshot.missingFields).toEqual([]);
     expect(snapshot.contentHash).toBe(hashPacket(parsed.packet));
+  });
+
+  it("keeps a review copy and its fingerprint only when the packet has one, outside QA's hash", () => {
+    const parsed = parseLessonPacket(EXAMPLE_LESSON_PACKET);
+
+    if (!parsed.ok) {
+      throw new Error("example packet should parse");
+    }
+
+    const review: KyronCourseReview = {
+      lessonFields: [{ label: "Name", value: "Overfitting" }],
+      presentation: [{ label: "Slide template", value: "Custom background" }],
+      sections: [],
+      misconceptions: [],
+      vocabulary: [],
+      activities: [],
+    };
+    const plain = buildSnapshot({ createdBy: "t", lessonId: "l", packet: parsed.packet, source: "manual" });
+    const reviewed = buildSnapshot({ createdBy: "t", lessonId: "l", packet: { ...parsed.packet, review }, source: "kyron_mcp" });
+
+    expect(plain).not.toHaveProperty("review");
+    expect(plain).not.toHaveProperty("reviewHash");
+    expect(reviewed.review).toEqual(review);
+    expect(reviewed.reviewHash).toBe(reviewFingerprint(review));
+    expect(reviewed.contentHash).toBe(plain.contentHash);
   });
 
   it("reports readable errors for malformed packets", () => {

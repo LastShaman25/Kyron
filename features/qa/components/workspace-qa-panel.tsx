@@ -382,7 +382,7 @@ function SectionHeading({ detail, title }: { detail: QaRunDetailResponse | null;
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="flex items-center gap-2 text-sm font-medium">
         {title}
-        {detail ? <StageBadge stage={detail.run.stage} /> : null}
+        {detail ? <StageBadge run={detail.run} stage={detail.run.stage} /> : null}
       </h3>
       {detail ? (
         <Link
@@ -443,7 +443,7 @@ function FindingRow({
       <p className="flex flex-wrap items-center gap-2">
         <SeverityBadge severity={finding.severity} />
         <span className="font-medium">{criterion?.title ?? finding.criterionId}</span>
-        <span className="text-xs text-muted-foreground">{findingOutcome(finding, isActive(detail))}</span>
+        <span className="text-xs text-muted-foreground">{findingOutcome(finding, detail.run, isActive(detail))}</span>
       </p>
       <p className="text-muted-foreground">{finding.rationale}</p>
       {finding.status === "open" && finding.escalationReason ? (

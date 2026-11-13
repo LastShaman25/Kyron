@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { buildModuleReport, mergeSharedFixes, type ReportFix } from "@/features/template-review/report";
+import {
+  anchorFromHash,
+  assetReviewHref,
+  buildModuleReport,
+  mergeSharedFixes,
+  type ReportFix,
+} from "@/features/template-review/report";
 import { courseSteps } from "@/features/template-review/steps";
 import type { DraftWorkspace, QaFinding, QaRun, QaRunDetailResponse } from "@/types/api";
 
@@ -75,9 +81,12 @@ function detail(): QaRunDetailResponse {
       ],
     } as unknown as QaRunDetailResponse["snapshot"],
     contentWritable: true,
+    writeBlockedBy: null,
     pendingStepCount: 0,
     nextStepInMs: null,
     mediaUploadAvailable: true,
+    videoRenderingOn: false,
+    videoBlockedBy: "QA_KYRON_VIDEO",
     criteria: [
       { id: "accuracy.claims-supported", title: "Claims match the references" },
       { id: "consistency.cross-field", title: "Fields agree with each other" },
@@ -142,7 +151,42 @@ describe("module report", () => {
         changes: [expect.objectContaining({ before: "first-order", after: "second-order" })],
       }),
     ]);
-    expect(report.noted.map((note) => note.id)).toEqual(["f-minor"]);
+    expect(report.noted.map((note) => [note.id, note.note])).toEqual([["f-minor", "Minor; QA did not change it."]]);
+  });
+
+  it("gives each noted minor finding the reason QA did not change it", () => {
+    const base = detail();
+    const noted = buildModuleReport({
+      ...base,
+      run: {
+        ...base.run,
+        findings: [
+          finding({ id: "f-not-applied", criterionId: "pedagogy.audience-fit", status: "open", severity: "minor", escalationReason: "Not applied: the field changed in Kyron." }),
+          finding({ id: "f-proposed", criterionId: "pedagogy.audience-fit", status: "open", severity: "minor", proposedPatch: { activityId: "504103", fieldPath: "narration", currentValue: "x", proposedValue: "Plainer wording.", rationale: "", protectedField: false } }),
+          finding({ id: "f-plain", criterionId: "pedagogy.audience-fit", status: "open", severity: "minor" }),
+        ],
+      },
+    }).noted;
+
+    expect(noted.map((note) => [note.id, note.where, note.note])).toEqual([
+      ["f-not-applied", "Read PDE Notation", "Not applied: the field changed in Kyron."],
+      ["f-proposed", "Read PDE Notation", 'QA proposed "Plainer wording." but did not apply it.'],
+      ["f-plain", "Read PDE Notation", "Minor; QA did not change it."],
+    ]);
+  });
+
+  it("links each asset to the course's Check content & scenes page, never to Kyron", () => {
+    expect(assetReviewHref("ws 1", "504101")).toBe("/drafts/ws%201/review#asset-504101");
+    expect(assetReviewHref("ws-1", "vocab/1")).toBe("/drafts/ws-1/review#asset-vocab-1");
+  });
+
+  it("reads the asset a link opens, and keeps a hash that is not valid percent-encoding as it is", () => {
+    expect(anchorFromHash("#asset-504101")).toBe("asset-504101");
+    expect(anchorFromHash("#caf%C3%A9")).toBe("café");
+    expect(anchorFromHash("")).toBe("");
+    expect(() => anchorFromHash("#100%")).not.toThrow();
+    expect(anchorFromHash("#100%")).toBe("100%");
+    expect(anchorFromHash("#%E0%A4%A")).toBe("%E0%A4%A");
   });
 
   it("shows a fix once when several checks found it", () => {
@@ -205,8 +249,8 @@ describe("module report", () => {
     ]);
   });
 
-  it("flags escalations, length misfits, checks needing review and human checks, each with a reason", () => {
-    expect(report.flagged.map((flag) => [flag.title, flag.reason])).toEqual([
+  it("lists what QA did not fix: escalations, length misfits, checks needing review and human checks, each with a reason", () => {
+    expect(report.notFixed.map((item) => [item.title, item.reason])).toEqual([
       ["Fields agree with each other", "Still failing after 2 automatic fixes."],
       ["Answer keys are correct", 'The notes count differentiations. QA could not apply a fix to this draft; proposed: "a".'],
       ["Practice fits the length", "Practice is about 1 min; the Normal target is 10 min."],
@@ -304,7 +348,7 @@ describe("course steps", () => {
     });
 
     expect(steps.map((step) => step.state)).toEqual(["done", "done", "done", "done", "attention"]);
-    expect(steps[4].detail).toBe("Rendering is turned off");
+    expect(steps[4].detail).toBe("Approved while rendering was off");
   });
 
   it("shows a failed render as needing attention, not as rendered", () => {

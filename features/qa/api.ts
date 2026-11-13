@@ -3,6 +3,7 @@ import type {
   CreateQaDefectRequest,
   ProductionJobListResponse,
   QaAuditRequest,
+  QaCourseReviewResponse,
   QaDefect,
   QaDefectListResponse,
   QaDomain,
@@ -47,6 +48,22 @@ export function getQaMetrics(signal?: AbortSignal) {
 
 export function getQaRun(runId: string, signal?: AbortSignal) {
   return getJson<QaRunDetailResponse>(`/api/qa/runs/${runId}`, signal);
+}
+
+// The course content of the run's approval snapshot, fetched once per snapshot.
+export function getCourseReview(runId: string, signal?: AbortSignal) {
+  return getJson<QaCourseReviewResponse>(`/api/qa/runs/${runId}/course-review`, signal);
+}
+
+// Picture addresses for <img>, loaded only when the person asks to see one.
+// The server reads the scene's picture from Kyron; the link never reaches the page.
+export function scenePictureUrl(runId: string, activityId: string, sceneId: string): string {
+  return `/api/qa/runs/${encodeURIComponent(runId)}/scene-picture?${new URLSearchParams({ activity: activityId, scene: sceneId })}`;
+}
+
+// The CPE or Stevens template's background page, from the app's own file.
+export function formatBackgroundUrl(runId: string): string {
+  return `/api/qa/runs/${encodeURIComponent(runId)}/format-background`;
 }
 
 export function listQaEscalations(signal?: AbortSignal) {

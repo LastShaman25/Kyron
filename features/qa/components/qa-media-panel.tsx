@@ -86,8 +86,10 @@ export function QaMediaPanel({
           </details>
         ) : null}
         <p className="text-xs text-muted-foreground">
-          Visual frame checks need ffmpeg, which is not installed, so visuals are covered by the
-          human check.
+          {/* A generated Kyron course has no human checks: its scenes are checked before approval. */}
+          {detail.run.humanChecks.length > 0
+            ? "Visual frame checks need ffmpeg, which is not installed, so visuals are covered by the human check."
+            : "Visual frame checks need ffmpeg, which is not installed, so pictures and layouts are covered by the person's check of the content and scenes before approval."}
         </p>
         {detail.mediaUploadAvailable ? (
           <label className="inline-flex h-9 w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[0.8rem] font-medium shadow-xs hover:bg-muted/70 has-disabled:cursor-not-allowed has-disabled:opacity-50">

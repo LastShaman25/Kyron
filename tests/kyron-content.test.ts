@@ -15,9 +15,12 @@ vi.mock("@/server/qa/repository", () => ({
   listContentVersions: vi.fn(),
 }));
 
+import { mapCourseReview } from "@/server/kyron-content/course-review";
 import { mapDraftContent, type KyronDraftRecords } from "@/server/kyron-content/read-draft";
 import { describeLocation, markAppliedProposals, revisionKind } from "@/server/kyron-content/revisions";
 import { qaUseFor } from "@/server/kyron-mcp/qa-tools";
+import { FORMAT_OPENING_TITLE } from "@/server/qa/kyron-lesson";
+import { reviewFingerprint } from "@/server/qa/snapshot";
 import { currentValues, latestRevisionByKey, liveStatus } from "@/features/kyron-content/revision-status";
 import { diffWords } from "@/features/kyron-content/word-diff";
 import { filterKyronTools, groupKyronTools } from "@/features/kyron-mcp/tool-groups";
@@ -110,6 +113,197 @@ describe("Kyron draft content view", () => {
 
   it("never passes a link to the browser", () => {
     expect(JSON.stringify(view)).not.toMatch(/https?:|link removed/);
+  });
+});
+
+type ReviewRecords = Omit<KyronDraftRecords, "lesson" | "activities"> & {
+  lesson: Record<string, unknown>;
+  activities: Array<Record<string, unknown>>;
+};
+
+// The admin records plus what the review must also cover: the CPE/Stevens
+// opening page (with a signed picture link), Kyron's editor state, a choice
+// question and an asset with a script but no scenes.
+function reviewRecords(): ReviewRecords {
+  const base = records();
+  const intro = structuredClone(activities["504101"]);
+
+  scenesOf(intro).push({
+    id: 700001,
+    scene_order: -1,
+    scene_title: FORMAT_OPENING_TITLE,
+    scene_text: "",
+    scene_narration: "<p>Welcome to the course.</p>",
+    scene_layout: "full_bleed_image",
+    scene_image_fit: "cover",
+    avatar_style: "invisible",
+    scene_image_url: "https://cdn.kyron.example/signed/opening.png?sig=1",
+    scene_thumbnail_url: "https://cdn.kyron.example/signed/opening-thumb.png?sig=2",
+  });
+
+  return {
+    ...base,
+    lesson: { ...(base.lesson as Record<string, unknown>), creation_stage: "review", has_unpublished_changes: true },
+    activities: [
+      intro,
+      ...(base.activities.slice(1) as Array<Record<string, unknown>>),
+      {
+        id: 504108,
+        name: "Which is linear?",
+        activity_type: "multiple_choice_learning",
+        lesson_section_id: 64011,
+        question: "Which PDE is linear?",
+        answer: "Only u_t = u_xx is linear in u.",
+        responses: [
+          { internal_id: 1, answer: "u_t = u_xx", is_correct: true },
+          { internal_id: 2, answer: "u_t = u u_x", is_correct: false },
+        ],
+      },
+      { id: 504109, name: "Read the notes", activity_type: "lecture", lesson_section_id: 64011, content: "<p>Read the notes on order.</p>" },
+    ],
+  };
+}
+
+function scenesOf(activity: Record<string, unknown>, part = "lecture_video"): Array<Record<string, unknown>> {
+  return (activity[part] as { scenes: Array<Record<string, unknown>> }).scenes;
+}
+
+describe("course review copy", () => {
+  const review = mapCourseReview(reviewRecords());
+
+  it("has every block of the course content", () => {
+    expect(review.lessonFields.map((field) => field.label)).toEqual([
+      "Name",
+      "Description",
+      "Audience",
+      "Objective",
+      "Intended time",
+      "Lesson type",
+    ]);
+    expect(review.lessonFields.find((field) => field.label === "Intended time")?.value).toBe("15 min");
+    expect(review.presentation.map((item) => item.label)).toEqual(
+      expect.arrayContaining(["Avatar", "Voice", "Slide template", "Subtitle languages", "Grading"]),
+    );
+    expect(review.sections[0]).toMatchObject({ id: 64011, topic: "PDE Order and Linearity" });
+    expect(review.sections[0].objectives).toHaveLength(1);
+    expect(review.sections[0].understandings.length).toBeGreaterThan(0);
+    expect(review.sections[0].essentialQuestions).toHaveLength(3);
+    expect(review.misconceptions).toEqual([
+      { name: "Order Is Not Variable Count", description: "Confusing order and number of variables", targetActivityId: 504108 },
+    ]);
+    expect(review.vocabulary[0]).toEqual({ id: "209582", term: "black–scholes equation", definition: expect.stringContaining("finance") });
+    expect(review.activities.map((activity) => [activity.id, activity.typeLabel, activity.sectionId])).toEqual([
+      ["504101", "Introduction", 64011],
+      ["504105", "Lecture", 64011],
+      ["504106", "Clarifying conversation", 64011],
+      ["504108", "Multiple choice learning", 64011],
+      ["504109", "Lecture", 64011],
+    ]);
+  });
+
+  it("leaves out Kyron's own editor state", () => {
+    expect(review.presentation.map((item) => item.label)).not.toContain("Editor stage");
+    expect(review.presentation.map((item) => item.label)).not.toContain("Unpublished changes");
+  });
+
+  it("copies every asset's contents, with each scene's setup and the format's pages labelled", () => {
+    const [intro, lecture, conversation, choice, reading] = review.activities;
+
+    expect(intro.scenes[0]).toEqual({
+      id: "700001",
+      part: "lecture_video",
+      partLabel: "Lecture video",
+      title: FORMAT_OPENING_TITLE,
+      onScreenText: null,
+      narration: "Welcome to the course.",
+      layout: "full_bleed_image",
+      avatarStyle: "invisible",
+      imageFit: "cover",
+      formatPage: "opening",
+      media: { hasPicture: true, generationFailed: false },
+    });
+    expect(intro.scenes.slice(1).map((scene) => scene.formatPage)).toEqual([null, null]);
+    // With scenes, the narration is in the scenes, not a separate script.
+    expect(lecture.script).toBeNull();
+    expect(lecture.scenes).toHaveLength(4);
+    expect(lecture.scenes[0]).toMatchObject({
+      id: "610135",
+      title: "Linearity vs Order",
+      layout: "full_bleed_image",
+      avatarStyle: "circular",
+      imageFit: "cover",
+      narration: expect.stringMatching(/^Now shift from order/),
+    });
+    expect(conversation).toMatchObject({ explanation: null, options: [], modelAnswer: expect.stringContaining("linear") });
+    expect(conversation.question).toContain("still linear");
+    expect(conversation.modelAnswers).toHaveLength(1);
+    expect(conversation.questionBank.length).toBeGreaterThan(0);
+    expect(conversation.knowledge[0].misconceptions.length).toBeGreaterThan(0);
+    expect(conversation.scenes.map((scene) => scene.partLabel)).toEqual(["Question video", "Wait video"]);
+    expect(choice).toMatchObject({
+      question: "Which PDE is linear?",
+      explanation: "Only u_t = u_xx is linear in u.",
+      modelAnswer: null,
+      options: [
+        { id: "1", text: "u_t = u_xx", correct: true },
+        { id: "2", text: "u_t = u u_x", correct: false },
+      ],
+    });
+    expect(reading).toMatchObject({ script: "Read the notes on order.", scenes: [] });
+  });
+
+  it("never contains a link", () => {
+    expect(JSON.stringify(review)).not.toMatch(/https?:|link removed/);
+  });
+
+  it("keeps its fingerprint when only Kyron's own state changes", () => {
+    const changed = reviewRecords();
+    const lecture = changed.activities[1];
+    const [first, second] = scenesOf(lecture);
+
+    changed.lesson = { ...changed.lesson, has_unpublished_changes: false, creation_stage: "published" };
+    lecture.status = "error";
+    lecture.lecture_video = { ...(lecture.lecture_video as Record<string, unknown>), video_status: "error" };
+    first.scene_image_url = null;
+    first.scene_video_url = "https://cdn.kyron.example/signed/other.mp4?sig=3";
+    first.scene_thumbnail_url = "https://cdn.kyron.example/signed/thumb.png?sig=4";
+    first.scene_captions_vtt_url = null;
+    second.scene_generation_status = "error";
+
+    const after = mapCourseReview(changed);
+
+    expect(after.activities[1].scenes[0].media.hasPicture).toBe(false);
+    expect(after.activities[1].scenes[1].media.generationFailed).toBe(true);
+    expect(reviewFingerprint(after)).toBe(reviewFingerprint(review));
+  });
+
+  it("changes its fingerprint when the content, a scene's setup or a setting changes", () => {
+    const narration = reviewRecords();
+    const layout = reviewRecords();
+    const setting = reviewRecords();
+    const answer = reviewRecords();
+
+    scenesOf(narration.activities[1])[0].scene_narration = "<p>Something else.</p>";
+    scenesOf(layout.activities[1])[0].scene_layout = "image_info";
+    setting.lesson = { ...setting.lesson, slide_template: "custom_background" };
+    answer.activities[3].responses = [
+      { internal_id: 1, answer: "u_t = u_xx", is_correct: false },
+      { internal_id: 2, answer: "u_t = u u_x", is_correct: true },
+    ];
+
+    for (const changed of [narration, layout, setting, answer]) {
+      expect(reviewFingerprint(mapCourseReview(changed))).not.toBe(reviewFingerprint(review));
+    }
+  });
+
+  it("gives the same fingerprint whatever order the stored keys come back in", () => {
+    const reversed = JSON.parse(JSON.stringify(review), (_key, value: unknown) =>
+      typeof value === "object" && value !== null && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).reverse())
+        : value,
+    );
+
+    expect(reviewFingerprint(reversed)).toBe(reviewFingerprint(review));
   });
 });
 

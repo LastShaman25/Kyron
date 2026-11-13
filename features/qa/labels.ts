@@ -2,6 +2,7 @@ import type {
   QaCheckStatus,
   QaDomain,
   QaFindingStatus,
+  QaRun,
   QaRunStage,
   QaRunTarget,
   QaSeverity,
@@ -68,16 +69,25 @@ export const ACTIVE_STAGES: ReadonlySet<QaRunStage> = new Set([
   "media_check",
 ]);
 
-export function stageDisplay(stage: QaRunStage) {
-  return STAGES[stage];
+// A generated Kyron course: QA fixes what it can and nobody decides the
+// rest; the QA record lists it. Pasted lessons and course setups still ask
+// a person to decide. The server's isKyronLessonRun is the same rule.
+export function isKyronLesson(run: Pick<QaRun, "source" | "target">): boolean {
+  return run.source === "kyron_mcp" && run.target === "lesson";
+}
+
+const NOT_FIXED: { label: string; variant: BadgeVariant } = { label: "Not fixed by QA", variant: "warning" };
+
+export function stageDisplay(stage: QaRunStage, run?: Pick<QaRun, "source" | "target">) {
+  return stage === "escalated" && run && isKyronLesson(run) ? NOT_FIXED : STAGES[stage];
 }
 
 export function checkStatusDisplay(status: QaCheckStatus) {
   return CHECK_STATUSES[status];
 }
 
-export function findingStatusDisplay(status: QaFindingStatus) {
-  return FINDING_STATUSES[status];
+export function findingStatusDisplay(status: QaFindingStatus, run?: Pick<QaRun, "source" | "target">) {
+  return status === "escalated" && run && isKyronLesson(run) ? NOT_FIXED : FINDING_STATUSES[status];
 }
 
 export function severityDisplay(severity: QaSeverity) {

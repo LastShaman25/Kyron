@@ -8,14 +8,19 @@ import {
 } from "@/server/drafts/workspaces/repository";
 import { paginationMeta, type PageRequest } from "@/server/http/pagination";
 import type { CurrentUser } from "@/server/identity/current-user";
+import { readScenePicture, type ReviewPicture } from "@/server/kyron-content/scene-picture";
 import { logEvent } from "@/server/logging/writer";
 import { ensureProductionJob } from "@/server/production/service";
 import { applyVideoFormatForLesson, describeFormatResult } from "@/server/video-formats/apply";
+import { readFormatPage } from "@/server/video-formats/cards";
+import { VIDEO_FORMATS } from "@/types/api";
 import type {
   DraftWorkspace,
+  KyronCourseReview,
   QaAuditRequest,
   QaContentVersionDetail,
   QaContentVersionListResponse,
+  QaCourseReviewResponse,
   QaDomain,
   QaDomainMetrics,
   QaEscalation,
@@ -23,19 +28,22 @@ import type {
   QaFindingDecisionRequest,
   QaHumanCheckRequest,
   QaLesson,
+  QaLessonSnapshot,
   QaMetricsResponse,
   QaPatchProposal,
   QaRun,
   QaRunDetailResponse,
   QaRunSummary,
   QaSeverity,
+  QaVideoFormatResult,
   QaWorkspaceQaResponse,
 } from "@/types/api";
 
-import { resolveContentSource } from "./content-sources";
+import { resolveContentSource, videoOffReason } from "./content-sources";
 import { recordDefect } from "./defects";
 import { processNextStep, renderBudgetProblem, startQaRun } from "./pipeline";
 import {
+  attachSnapshotReview,
   claimRun,
   findLessonByWorkspace,
   getContentVersion,
@@ -47,6 +55,7 @@ import {
   listContentVersions,
   listLessons,
   listRuns,
+  markSnapshotReviewUnavailable,
   releaseRun,
   saveLesson,
   saveMediaFile,
@@ -56,8 +65,8 @@ import {
 import { sameText } from "./repair";
 import { getRubricPack, QA_DOMAINS } from "./rubrics";
 import { mediaUploadAvailable } from "./media-upload";
-import { appendEvent, computeOutcome, isUnresolvedBlocking, totalTokens } from "./run-records";
-import { buildSnapshot, hashPacket, parseLessonPacket } from "./snapshot";
+import { appendEvent, computeOutcome, isKyronLessonRun, isUnresolvedBlocking, totalTokens } from "./run-records";
+import { buildSnapshot, hashPacket, parseLessonPacket, reviewFingerprint } from "./snapshot";
 import { MAX_TRANSCRIPTION_BYTES } from "./transcription";
 import type { StoredQaRun } from "./types";
 import { loadWorkspaceReferences } from "./workspace-references";
@@ -65,6 +74,8 @@ import { loadWorkspaceReferences } from "./workspace-references";
 const MEDIA_EXTENSIONS = /\.(mp4|m4a|mp3|mpeg|mpga|wav|webm|ogg|flac)$/i;
 const DEFAULT_DOMAIN: QaDomain = "cpe";
 const BLOCKING_STAGES = new Set(["changes_proposed", "escalated", "blocked", "error"]);
+// Format results that mean this check's template is in the course.
+const FORMAT_IN_COURSE: ReadonlySet<QaVideoFormatResult["status"]> = new Set(["applied", "already_applied"]);
 const RUN_VERSION_HISTORY = 20;
 // How long a generation or submission request keeps driving QA itself before
 // leaving the rest to the worker or an open page.
@@ -415,6 +426,7 @@ export async function listRunSummaries(user: CurrentUser): Promise<QaRunSummary[
 
   return runs.map((run) => ({
     id: run.id,
+    source: run.source,
     target: run.target,
     stage: run.stage,
     stageMessage: run.stageMessage,
@@ -430,6 +442,112 @@ export async function listRunSummaries(user: CurrentUser): Promise<QaRunSummary[
 
 export async function getRunDetail(runId: string, user: CurrentUser): Promise<QaRunDetailResponse> {
   return toDetail(await requireVisibleRun(runId, user));
+}
+
+// The course content of the snapshot the person approves, for "Check content
+// & scenes". Served on its own, once per approval snapshot, so the polled run
+// detail stays small. Null until QA asks for approval.
+export async function getCourseReview(runId: string, user: CurrentUser): Promise<QaCourseReviewResponse> {
+  const run = await requireVisibleRun(runId, user);
+  const approval = run.renderApproval ?? null;
+  const empty = { runId: run.id, snapshotId: null, checkedAt: null, review: null, changedAfterApproval: false };
+
+  if (!approval?.snapshotId) {
+    return empty;
+  }
+
+  const snapshot = await getSnapshot(approval.snapshotId);
+
+  if (!snapshot) {
+    return { ...empty, snapshotId: approval.snapshotId };
+  }
+
+  return {
+    runId: run.id,
+    snapshotId: snapshot.id,
+    checkedAt: snapshot.createdAt,
+    review: snapshot.review ?? (snapshot.reviewUnavailable ? null : await fillInReview(run, snapshot)),
+    // QA's own later fixes leave the run on a newer snapshot than the approved one.
+    changedAfterApproval: approval.status === "approved" && run.snapshotId !== null && run.snapshotId !== snapshot.id,
+  };
+}
+
+// A check made before the review was kept: the course is read once, and the
+// review is kept on the snapshot only if QA's content hash shows the course
+// unchanged since that check. Otherwise there is nothing honest to show, and
+// the snapshot notes it so Kyron is not read again; a failed read is retried.
+async function fillInReview(run: StoredQaRun, snapshot: QaLessonSnapshot): Promise<KyronCourseReview | null> {
+  // The hash can only still match while the run is on this check and nothing
+  // was rendered (each scene's video is in QA's hash).
+  const canMatch =
+    isKyronLessonRun(run) && run.snapshotId === snapshot.id && run.media === null && run.videoJobId === null;
+
+  if (!canMatch) {
+    return null;
+  }
+
+  const lesson = await getLesson(run.lessonId);
+
+  if (!lesson) {
+    throw new QaNotFoundError("The QA record for this run was not found.");
+  }
+
+  const packet = await (await resolveContentSource(run.source, lesson)).readLesson(lesson, { forReview: true });
+
+  if (!packet.review || hashPacket(packet) !== snapshot.contentHash) {
+    await markSnapshotReviewUnavailable(snapshot.id);
+
+    return null;
+  }
+
+  await attachSnapshotReview(snapshot.id, packet.review, reviewFingerprint(packet.review));
+
+  return packet.review;
+}
+
+// A scene's picture for "Check content & scenes", so nobody has to open
+// Kyron to see it. The app has one Kyron connection for everyone, so only a
+// scene with a picture in this run's approval copy is read: the ids can
+// never reach another activity in the Kyron organization.
+export async function getScenePicture(
+  runId: string,
+  activityId: string,
+  sceneId: string,
+  user: CurrentUser,
+): Promise<ReviewPicture> {
+  const run = await requireVisibleRun(runId, user);
+  const snapshotId = run.source === "kyron_mcp" && run.target === "lesson" ? run.renderApproval?.snapshotId : null;
+  const review = snapshotId ? (await getSnapshot(snapshotId))?.review : null;
+  const scene = review?.activities
+    .find((activity) => activity.id === activityId)
+    ?.scenes.find((candidate) => candidate.id === sceneId);
+  const kyronActivityId = Number(activityId);
+
+  if (!scene?.media.hasPicture || !Number.isSafeInteger(kyronActivityId) || kyronActivityId <= 0) {
+    throw new QaNotFoundError("This scene has no picture in the course you are checking.");
+  }
+
+  const picture = await readScenePicture(kyronActivityId, sceneId);
+
+  if (!picture) {
+    throw new QaNotFoundError("Kyron no longer has a picture for this scene.");
+  }
+
+  return picture;
+}
+
+// The CPE or Stevens template's background page, served from the app's own
+// file (the one the app put in the course), once this check applied the template.
+export async function getFormatBackground(runId: string, user: CurrentUser): Promise<ReviewPicture> {
+  const result = (await requireVisibleRun(runId, user)).videoFormat ?? null;
+  // Checked against the known formats: the name becomes part of a file path.
+  const format = VIDEO_FORMATS.find((candidate) => candidate === result?.format);
+
+  if (!result || !format || !FORMAT_IN_COURSE.has(result.status)) {
+    throw new QaNotFoundError("This check did not put a CPE or Stevens template in the course.");
+  }
+
+  return { bytes: new Uint8Array(await readFormatPage(format, "background")), contentType: "image/png" };
 }
 
 export async function advanceRun(runId: string, user: CurrentUser): Promise<QaRunDetailResponse> {
@@ -478,6 +596,16 @@ export async function decideFinding(
   user: CurrentUser,
 ): Promise<QaRunDetailResponse> {
   const visible = await requireVisibleRun(runId, user);
+
+  // QA applies its own fixes to a generated Kyron course; a person can only
+  // reject a false alarm or waive a finding, which blocks nothing. Pasted
+  // lessons and course setups keep "Accept change".
+  if (outcome === "accepted" && isKyronLessonRun(visible)) {
+    throw new QaValidationError([
+      "QA applies its own fixes to a generated course. A finding can only be rejected or waived.",
+    ]);
+  }
+
   const visibleLesson = await getLesson(visible.lessonId);
   const writable = visibleLesson ? (await resolveContentSource(visible.source, visibleLesson)).writable : false;
 
@@ -578,7 +706,7 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
 
   // An approval recorded while rendering was off can be given again once it is on.
   if (run.renderApproval?.status === "approved" && !source.supportsVideo) {
-    throw new QaConflictError("Video rendering is still turned off on this site (QA_KYRON_VIDEO), so there is nothing to approve yet.");
+    throw new QaConflictError(`The course is already approved, and nothing can be rendered yet. ${videoOffReason(source.videoBlockedBy)}`);
   }
 
   // QA could not check the rendered video with its budget spent.
@@ -589,9 +717,14 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
   }
 
   const checked = run.renderApproval?.snapshotId ? await getSnapshot(run.renderApproval.snapshotId) : null;
-  const current = hashPacket(await source.readLesson(lesson));
+  const current = await source.readLesson(lesson);
+  // The course the person checked must still be what Kyron has, or the
+  // render would draw something else. Snapshots from before the review was
+  // kept have no fingerprint; QA's content hash alone decides for them.
+  const reviewChanged =
+    Boolean(checked?.reviewHash) && (!current.review || reviewFingerprint(current.review) !== checked?.reviewHash);
 
-  if (!checked || checked.contentHash !== current) {
+  if (!checked || checked.contentHash !== hashPacket(current) || reviewChanged) {
     if (run.source === "kyron_mcp" && run.target === "lesson") {
       await startKyronLessonRun(lesson, user.name);
     } else {
@@ -631,7 +764,7 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
       "info",
       source.supportsVideo
         ? `${user.name} approved the content and scenes; requested video rendering (up to ${fresh.renderApproval.rendersAllowed} renders).`
-        : `${user.name} approved the content and scenes; video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.`,
+        : `${user.name} approved the content and scenes; no video was requested. ${videoOffReason(source.videoBlockedBy)}`,
     );
   });
 
@@ -777,10 +910,13 @@ export async function getContentVersionForUser(
   return version;
 }
 
+// Course setup and pasted lesson findings waiting on a person. What QA could
+// not fix on a generated Kyron course waits on no one; its QA record lists
+// it as "Not fixed by QA".
 export async function listEscalations(): Promise<QaEscalation[]> {
   const [runs, lessons] = await Promise.all([listRuns(), listLessons()]);
 
-  return runs.flatMap((run) => {
+  return runs.filter((run) => !isKyronLessonRun(run)).flatMap((run) => {
     const lesson = lessons.find((candidate) => candidate.id === run.lessonId);
 
     return run.findings
@@ -836,6 +972,7 @@ export function toPublicRun(run: StoredQaRun): QaRun {
     renderApproval: run.renderApproval ?? null,
     lengths: run.lengths ?? null,
     videoFormat: run.videoFormat ?? null,
+    videoRequests: run.videoRequests ?? 0,
   };
 }
 
@@ -937,17 +1074,33 @@ async function toDetail(run: StoredQaRun): Promise<QaRunDetailResponse> {
     throw new QaNotFoundError("The QA record for this run was not found.");
   }
 
+  const source = await resolveContentSource(run.source, lesson);
+
   return {
     run: toPublicRun(run),
     lesson,
-    snapshot,
-    contentWritable: (await resolveContentSource(run.source, lesson)).writable,
+    snapshot: snapshot ? withoutReview(snapshot) : null,
+    contentWritable: source.writable,
+    writeBlockedBy: source.writeBlockedBy,
     pendingStepCount: run.pendingSteps.length,
     nextStepInMs: nextStepInMs(run),
     mediaUploadAvailable: mediaUploadAvailable(),
+    videoRenderingOn: source.supportsVideo,
+    videoBlockedBy: source.videoBlockedBy,
     criteria: rubric.criteria.filter((criterion) => criterion.target === run.target),
     versions: versions.items,
   };
+}
+
+// The review copy is large and served by getCourseReview, not with every poll.
+// Whether it could be filled in is the server's own note.
+function withoutReview(snapshot: QaLessonSnapshot): QaLessonSnapshot {
+  const rest = { ...snapshot };
+
+  delete rest.review;
+  delete rest.reviewUnavailable;
+
+  return rest;
 }
 
 // Time left before a waiting run's next step may run, counted here so the
@@ -1011,10 +1164,10 @@ function domainMetrics(domain: QaDomain, runs: StoredQaRun[]): QaDomainMetrics {
       (count, run) => count + run.findings.filter(isUnresolvedBlocking).length,
       0,
     ),
-    pendingEscalations: latest.reduce(
-      (count, run) => count + run.findings.filter((finding) => finding.status === "escalated").length,
-      0,
-    ),
+    // A generated Kyron course waits on no one's decision.
+    pendingEscalations: latest
+      .filter((run) => !isKyronLessonRun(run))
+      .reduce((count, run) => count + run.findings.filter((finding) => finding.status === "escalated").length, 0),
     findingsBySeverity: severities,
     rejectedFindings: runs.reduce(
       (count, run) => count + run.findings.filter((finding) => finding.status === "rejected").length,

@@ -4,6 +4,7 @@ import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { logEvent } from "@/server/logging/writer";
 import { getLatestWorkspaceRun } from "@/server/qa/repository";
+import { isKyronLessonRun } from "@/server/qa/run-records";
 import type { StoredQaRun } from "@/server/qa/types";
 import type { DraftWorkspace, ProductionJob, ProductionStage } from "@/types/api";
 
@@ -137,6 +138,20 @@ export async function courseBudgetProblem(workspaceId: string): Promise<string |
     : null;
 }
 
+// The share of its model budget a course has spent (1 is all of it). 0 when
+// the course has no production job, so no budget applies.
+export async function courseBudgetShareUsed(workspaceId: string): Promise<number> {
+  const job = await getJobByWorkspace(workspaceId);
+
+  if (!job) {
+    return 0;
+  }
+
+  const spent = await getWorkspaceCostUsd(workspaceId);
+
+  return job.budgetUsd > 0 ? spent / job.budgetUsd : 1;
+}
+
 export async function listProductionJobs(user: CurrentUser): Promise<ProductionJob[]> {
   return listJobs(user.role === "admin" || user.role === "developer" ? undefined : user.id);
 }
@@ -232,14 +247,21 @@ function lessonState(run: StoredQaRun | null): ProductionState {
       : state("lesson_qa", run.stageMessage);
   }
 
+  // A generated Kyron course waits on no human checks or decisions: QA fixes
+  // what it can, and its QA record lists what it could not fix.
+  const kyronLesson = isKyronLessonRun(run);
   const escalated = run.findings.filter((finding) => finding.status === "escalated").length;
-  const humanPending = run.humanChecks.filter((check) => check.status === "pending").length;
+  const humanPending = kyronLesson ? 0 : run.humanChecks.filter((check) => check.status === "pending").length;
 
   switch (run.stage) {
     case "awaiting_approval":
       return state("approval", run.stageMessage, ["Check the content and scenes, then approve to render video"]);
     case "verified":
-      return state("ready", "Script, video and human checks passed.", ["Publish in Kyron when approved (never automatic)"]);
+      return state(
+        "ready",
+        kyronLesson ? "Script and video narration checks passed." : "Script, video and human checks passed.",
+        ["Publish in Kyron when approved (never automatic)"],
+      );
     case "passed":
       return state("review", run.stageMessage, [
         ...(run.media?.status === "checked"
@@ -248,13 +270,14 @@ function lessonState(run: StoredQaRun | null): ProductionState {
               run.media?.status === "failed"
                 ? "The render failed; run QA again and approve a new render"
                 : run.renderApproval?.renderingOff
-                  ? "Turn on video rendering (QA_KYRON_VIDEO), then approve again to render it"
+                  ? // Approved while rendering was off: nothing renders on its own, even now that it is on by default.
+                    "Approved while video rendering was off: choose Render now on Check content & scenes (rendering must be on)"
                   : "Render and check the video",
             ]),
         ...(humanPending > 0 ? [`Complete ${humanPending} human check(s)`] : []),
       ]);
     case "escalated":
-      return state("review", run.stageMessage, [`Decide ${escalated} escalated finding(s)`]);
+      return state("review", run.stageMessage, kyronLesson ? [] : [`Decide ${escalated} escalated finding(s)`]);
     case "changes_proposed":
       return state("review", run.stageMessage, ["Apply the proposed changes (no write access to this draft)"]);
     case "blocked":

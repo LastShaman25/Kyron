@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
+const spend = vi.hoisted(() => ({ budgetUsd: null as number | null, costUsd: 0 }));
+
 vi.mock("server-only", () => ({}));
-vi.mock("@/server/production/repository", () => ({}));
+vi.mock("@/server/production/repository", () => ({
+  getJobByWorkspace: async () => (spend.budgetUsd === null ? null : { budgetUsd: spend.budgetUsd }),
+  getWorkspaceCostUsd: async () => spend.costUsd,
+}));
 vi.mock("@/server/qa/repository", () => ({}));
 vi.mock("@/server/drafts/workspaces/repository", () => ({}));
 vi.mock("@/server/logging/writer", () => ({ logEvent: vi.fn() }));
 
-import { productionStateFor } from "@/server/production/service";
+import { courseBudgetShareUsed, productionStateFor } from "@/server/production/service";
 import type { StoredQaRun } from "@/server/qa/types";
 import type { DraftWorkspace } from "@/types/api";
 
@@ -67,6 +72,56 @@ describe("production stage", () => {
     });
   });
 
+  it("asks for no human checks or decisions on a generated Kyron course", () => {
+    const kyron = (overrides: Partial<StoredQaRun>) =>
+      run({ source: "kyron_mcp", target: "lesson", renderApproval: null, ...overrides });
+    const pendingCheck = { criterionId: "tutor", title: "Tutor", status: "pending" as const, note: null, decidedBy: null, decidedAt: null };
+    const escalated = { id: "f1", status: "escalated" } as StoredQaRun["findings"][number];
+    const at = (lessonRun: StoredQaRun) =>
+      productionStateFor({ ...base, workspace: workspace(14826), draftStatus: "done", lessonRun });
+
+    // An older run may still carry human checks; nobody is asked to record them.
+    expect(at(kyron({ humanChecks: [pendingCheck], findings: [escalated] }))).toMatchObject({
+      stage: "review",
+      needs: ["Render and check the video"],
+    });
+    expect(at(kyron({ stage: "escalated", stageMessage: "1 finding(s) need a person's decision.", findings: [escalated] }))).toMatchObject({
+      stage: "review",
+      needs: [],
+    });
+    expect(at(kyron({ stage: "verified" }))).toMatchObject({
+      stage: "ready",
+      stageMessage: "Script and video narration checks passed.",
+    });
+
+    // Pasted lessons and course setups keep their decisions.
+    expect(at(run({ source: "manual", target: "lesson", stage: "escalated", findings: [escalated] })).needs).toEqual([
+      "Decide 1 escalated finding(s)",
+    ]);
+  });
+
+  it("asks for Render now on a course approved while rendering was off", () => {
+    const approvedOff = run({
+      source: "kyron_mcp",
+      target: "lesson",
+      renderApproval: {
+        status: "approved",
+        requestedAt: "",
+        snapshotId: "s",
+        decidedBy: "CPE Admin",
+        decidedAt: "",
+        rendersAllowed: 2,
+        renderingOff: true,
+      },
+    });
+
+    // Rendering is on by default now, but such a course renders only when a person asks.
+    expect(productionStateFor({ ...base, workspace: workspace(14855), draftStatus: "done", lessonRun: approvedOff })).toMatchObject({
+      stage: "review",
+      needs: ["Approved while video rendering was off: choose Render now on Check content & scenes (rendering must be on)"],
+    });
+  });
+
   it("reports a failed video on the lesson run once QA checked the template from Kyron", () => {
     const rendered = run({
       source: "kyron_mcp",
@@ -86,5 +141,20 @@ describe("production stage", () => {
         lessonRun: run({ source: "kyron_mcp", stage: "video", pendingSteps: [{ kind: "video_poll", attempt: 2 }] }),
       }).stage,
     ).toBe("video");
+  });
+});
+
+describe("course budget share", () => {
+  it("is the course's spend over its budget, and 0 without a production job", async () => {
+    spend.budgetUsd = null;
+    spend.costUsd = 0.7;
+    expect(await courseBudgetShareUsed("ws-1")).toBe(0);
+
+    spend.budgetUsd = 2;
+    spend.costUsd = 1;
+    expect(await courseBudgetShareUsed("ws-1")).toBe(0.5);
+
+    spend.budgetUsd = 0;
+    expect(await courseBudgetShareUsed("ws-1")).toBe(1);
   });
 });

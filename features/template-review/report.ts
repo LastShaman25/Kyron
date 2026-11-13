@@ -4,6 +4,7 @@ import type {
   LengthLevel,
   QaActivity,
   QaContentChange,
+  QaFinding,
   QaRunDetailResponse,
 } from "@/types/api";
 
@@ -36,7 +37,11 @@ export type ReportFix = {
   changes: QaContentChange[];
 };
 
-export type ReportFlag = {
+// A minor finding QA left as it is, with why it was not changed.
+export type ReportNote = ReportFix & { note: string };
+
+// Something QA did not fix or could not check, with the reason.
+export type ReportNotFixed = {
   id: string;
   title: string;
   where: string;
@@ -49,23 +54,23 @@ export type ModuleReport = {
   fixed: ReportFix[];
   // Findings a re-check no longer reported, without a change by QA.
   resolved: ReportFix[];
-  noted: ReportFix[];
-  flagged: ReportFlag[];
+  noted: ReportNote[];
+  notFixed: ReportNotFixed[];
 };
 
 const REVISION_AUTHOR = "QA revision agent";
 const VERIFIER_AUTHOR = "QA verifier";
 const BLOCKING = new Set(["critical", "major"]);
 
-// The report a person reads after a module is generated: what each asset
-// covers, each topic's video length, what QA fixed, and what needs a human.
+// QA's report on a generated module: what each asset covers, each topic's
+// video length, what QA fixed, and what it did not fix.
 // Activity and practice lengths are measured by QA but not shown here.
 export function buildModuleReport(detail: QaRunDetailResponse): ModuleReport {
   const activities = detail.snapshot?.activities ?? [];
   const titleOf = criterionTitles(detail);
   const where = (activityId: string | null) => describeWhere(activities, activityId);
   const qaChanges = keptChanges(detail);
-  const toFix = (finding: QaRunDetailResponse["run"]["findings"][number]): ReportFix => ({
+  const toFix = (finding: QaFinding): ReportFix => ({
     id: finding.id,
     findingIds: [finding.id],
     titles: [titleOf(finding.criterionId)],
@@ -87,8 +92,8 @@ export function buildModuleReport(detail: QaRunDetailResponse): ModuleReport {
     resolved: fixes.filter((item) => !changed(item)).map(({ fix }) => fix),
     noted: findings
       .filter((finding) => finding.status === "open" && finding.severity === "minor" && finding.evaluator !== "length")
-      .map(toFix),
-    flagged: [
+      .map((finding) => ({ ...toFix(finding), note: notedReason(finding) })),
+    notFixed: [
       ...findings
         .filter((finding) => finding.status === "escalated")
         .map((finding) => ({
@@ -181,6 +186,38 @@ export function reportTopics(detail: QaRunDetailResponse): ReportTopic[] {
 
 export function assetAnchor(activityId: string): string {
   return `asset-${activityId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
+}
+
+// The element id a page's hash names. A hand-typed hash such as "#100%" is
+// not valid percent-encoding: it is used as it is (asset anchors are URL-safe).
+export function anchorFromHash(hash: string): string {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+// An asset on the course's "Check content & scenes" page (step 4), so the QA
+// record never needs a Kyron link to show where something is.
+export function assetReviewHref(workspaceId: string, activityId: string): string {
+  return `/drafts/${encodeURIComponent(workspaceId)}/review#${assetAnchor(activityId)}`;
+}
+
+// Why QA left a minor finding as it is: the note from a fix that was not
+// applied, a change it only proposed, or simply that it is minor.
+function notedReason(finding: QaFinding): string {
+  if (finding.escalationReason) {
+    return finding.escalationReason;
+  }
+
+  if (finding.proposedPatch) {
+    return `QA proposed "${finding.proposedPatch.proposedValue}" but did not apply it.`;
+  }
+
+  return "Minor; QA did not change it.";
 }
 
 // Fixes that share a change are one fix; groups chain through shared changes

@@ -567,6 +567,8 @@ export type KyronContentSection = {
   essentialQuestions: string[];
 };
 
+export type KyronLessonMisconception = { name: string; description: string | null; targetActivityId: number | null };
+
 export type KyronDraftContentResponse = {
   draftId: number;
   name: string;
@@ -575,12 +577,64 @@ export type KyronDraftContentResponse = {
   readAt: string;
   lessonFields: KyronContentField[];
   presentation: Array<{ label: string; value: string }>;
-  misconceptions: Array<{ name: string; description: string | null; targetActivityId: number | null }>;
+  misconceptions: KyronLessonMisconception[];
   sections: KyronContentSection[];
   activities: KyronContentActivity[];
   vocabulary: Array<{ id: string; term: KyronContentField; definition: KyronContentField }>;
   publishCheck: Array<{ name: string; activityCount: number }>;
   toolsCalled: string[];
+};
+
+// The full course as the person checks it before approving ("Check content
+// & scenes"), copied field by field from QA's read of Kyron: named fields
+// only, never a link. Kept on QA's snapshot, so what is approved is what QA
+// checked.
+export type KyronCourseReview = {
+  // Name, Description, Audience, Objective, Intended time, Lesson type.
+  lessonFields: Array<{ label: string; value: string | null }>;
+  // Kyron's presentation settings, without its own editor state.
+  presentation: Array<{ label: string; value: string }>;
+  sections: KyronContentSection[];
+  misconceptions: KyronLessonMisconception[];
+  vocabulary: Array<{ id: string; term: string; definition: string | null }>;
+  activities: KyronReviewActivity[];
+};
+
+export type KyronReviewActivity = {
+  id: string;
+  name: string;
+  kyronType: string;
+  typeLabel: string;
+  sectionId: number | null;
+  // The activity's script; only when it has no scenes (otherwise the scenes
+  // carry the narration).
+  script: string | null;
+  question: string | null;
+  // A choice question's explanation, or an open question's model answer.
+  explanation: string | null;
+  modelAnswer: string | null;
+  options: Array<{ id: string; text: string; correct: boolean }>;
+  modelAnswers: string[];
+  questionBank: string[];
+  knowledge: Array<{ knowledge: string; misconceptions: string[] }>;
+  scenes: KyronReviewScene[];
+};
+
+export type KyronReviewScene = {
+  id: string;
+  part: string;
+  partLabel: string;
+  title: string | null;
+  onScreenText: string | null;
+  narration: string | null;
+  // Kyron's scene setup, as stored (for example "full_bleed_image", "circular", "cover").
+  layout: string | null;
+  avatarStyle: string | null;
+  imageFit: string | null;
+  // The CPE/Stevens template's opening or closing page.
+  formatPage: "opening" | "closing" | null;
+  // What Kyron changes on its own; left out of the review's fingerprint.
+  media: { hasPicture: boolean; generationFailed: boolean };
 };
 
 export type KyronRevisionKind = "qa_applied" | "qa_approved" | "qa_proposed" | "kyron_read" | "outside_change";
@@ -794,6 +848,10 @@ export type QaRunTarget = "course_setup" | "lesson";
 
 export type QaContentSourceKind = "manual" | "kyron_mcp" | "workspace_setup";
 
+// Why QA may not write to or render a Kyron course: the site switch that
+// stops it (named), or a Kyron connection without write permission.
+export type QaKyronBlock = "QA_KYRON_WRITES" | "QA_KYRON_VIDEO" | "kyron_access";
+
 export type QaLessonSnapshot = {
   id: string;
   lessonId: string;
@@ -805,6 +863,14 @@ export type QaLessonSnapshot = {
   activities: QaActivity[];
   references: QaReference[];
   missingFields: QaMissingField[];
+  // Kyron courses: the full course as the person reviews it, and its
+  // fingerprint without what Kyron changes on its own. Absent on snapshots
+  // taken before the review was kept, and on other sources.
+  review?: KyronCourseReview;
+  reviewHash?: string;
+  // Server only: the review could not be filled in for such an older check
+  // (the course changed since), so the course is not read from Kyron again.
+  reviewUnavailable?: true;
 };
 
 export type QaLesson = {
@@ -988,6 +1054,8 @@ export type QaRun = {
   // The CPE or Stevens video format, applied in Kyron before this check read
   // the template; null for runs that do not read a generated Kyron lesson.
   videoFormat?: QaVideoFormatResult | null;
+  // Video renders requested for this run so far.
+  videoRequests?: number;
 };
 
 export type QaVideoFormatResult = {
@@ -1035,7 +1103,7 @@ export type QaLengthReport = {
 
 export type QaRunSummary = Pick<
   QaRun,
-  "id" | "target" | "stage" | "stageMessage" | "domain" | "workspaceId" | "createdAt" | "completedAt"
+  "id" | "source" | "target" | "stage" | "stageMessage" | "domain" | "workspaceId" | "createdAt" | "completedAt"
 > & {
   title: string;
   blockingFindings: number;
@@ -1060,6 +1128,9 @@ export type QaRunDetailResponse = {
   lesson: QaLesson;
   snapshot: QaLessonSnapshot | null;
   contentWritable: boolean;
+  // Why QA cannot write to the Kyron course; null when it can, and for
+  // content QA never writes to.
+  writeBlockedBy: QaKyronBlock | null;
   pendingStepCount: number;
   // Milliseconds until the next step may run while the run waits on outside
   // work, such as a video render; null when nothing waits.
@@ -1067,9 +1138,28 @@ export type QaRunDetailResponse = {
   // Whether a video can be uploaded for the narration check here (not on
   // the deployed site, which keeps no files).
   mediaUploadAvailable: boolean;
+  // Whether approving would render the videos (the switches and the Kyron
+  // connection allow it), and why not; null when it would, and for content
+  // without video.
+  videoRenderingOn: boolean;
+  videoBlockedBy: QaKyronBlock | null;
   criteria: QaRubricCriterion[];
   // Newest first: the version history of this run's lesson and target.
   versions: QaContentVersion[];
+};
+
+// The course content of the snapshot a person approves (or approved). Served
+// on its own, once per approval snapshot, instead of with every run poll.
+export type QaCourseReviewResponse = {
+  runId: string;
+  // The approval's snapshot and when QA read it; null before QA asks for approval.
+  snapshotId: string | null;
+  checkedAt: string | null;
+  // null when there is no approval yet, or the course could not be filled in
+  // for a check from before the review was kept.
+  review: KyronCourseReview | null;
+  // QA changed the course after it was approved.
+  changedAfterApproval: boolean;
 };
 
 // "applied" content really is in this state; "proposed" is a revision the

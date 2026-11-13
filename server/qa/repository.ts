@@ -8,6 +8,7 @@ import { jsonWithoutNul } from "@/lib/nul-characters";
 import { getDatabase } from "@/server/db/client";
 import { pageOffset, type PageRequest, type PageResult } from "@/server/http/pagination";
 import type {
+  KyronCourseReview,
   QaContentVersion,
   QaContentVersionDetail,
   QaLesson,
@@ -151,6 +152,30 @@ export async function getSnapshot(id: string): Promise<QaLessonSnapshot | null> 
   `) as Array<{ data: QaLessonSnapshot }>;
 
   return rows[0]?.data ?? null;
+}
+
+// Adds the review copy to a snapshot taken before it was kept, once its
+// content was confirmed unchanged. A snapshot that already has one keeps it.
+export async function attachSnapshotReview(
+  id: string,
+  review: KyronCourseReview,
+  reviewHash: string,
+): Promise<void> {
+  await getDatabase()`
+    UPDATE qa_snapshots
+    SET data = data || ${jsonWithoutNul({ review, reviewHash })}::JSONB
+    WHERE id = ${id} AND data->'review' IS NULL
+  `;
+}
+
+// Notes on such an older snapshot that its review could not be filled in
+// (the course changed since that check), so it is not tried again.
+export async function markSnapshotReviewUnavailable(id: string): Promise<void> {
+  await getDatabase()`
+    UPDATE qa_snapshots
+    SET data = data || '{"reviewUnavailable":true}'::JSONB
+    WHERE id = ${id} AND data->'review' IS NULL
+  `;
 }
 
 export async function saveRun(run: StoredQaRun): Promise<StoredQaRun> {

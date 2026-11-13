@@ -108,7 +108,9 @@ function SceneRow({
   );
 }
 
-function AnswerOptions({ activity }: { activity: KyronContentActivity }) {
+// Shared with the course review on "Check content & scenes", which passes its
+// own activity copy (the same option shape).
+export function AnswerOptions({ activity }: { activity: Pick<KyronContentActivity, "options"> }) {
   if (activity.options.length === 0) {
     return null;
   }
@@ -133,20 +135,36 @@ function AnswerOptions({ activity }: { activity: KyronContentActivity }) {
 }
 
 // Model answers, the question bank and the knowledge a conversation targets.
-function ExtraLists({ activity }: { activity: KyronContentActivity }) {
+// showAccess false leaves out the QA access badges (the course review, where
+// the person checks the content, not what QA may do with it).
+export function ExtraLists({
+  activity,
+  showAccess = true,
+}: {
+  activity: Pick<KyronContentActivity, "modelAnswers" | "questionBank" | "knowledge">;
+  showAccess?: boolean;
+}) {
   return (
     <>
       {activity.modelAnswers.length > 0 ? (
-        <TextList access="not_checked" items={activity.modelAnswers} title={`Model answers (${activity.modelAnswers.length})`} />
+        <TextList
+          access={showAccess ? "not_checked" : null}
+          items={activity.modelAnswers}
+          title={`Model answers (${activity.modelAnswers.length})`}
+        />
       ) : null}
       {activity.questionBank.length > 0 ? (
-        <TextList access="not_checked" items={activity.questionBank} title={`Question bank (${activity.questionBank.length})`} />
+        <TextList
+          access={showAccess ? "not_checked" : null}
+          items={activity.questionBank}
+          title={`Question bank (${activity.questionBank.length})`}
+        />
       ) : null}
       {activity.knowledge.length > 0 ? (
         <details className="rounded-lg border border-border/80 px-3 py-2 text-sm">
           <summary className="flex cursor-pointer flex-wrap items-center gap-1.5">
             <span className="font-medium">Knowledge and misconceptions ({activity.knowledge.length})</span>
-            <AccessBadge access="qa_reads" />
+            {showAccess ? <AccessBadge access="qa_reads" /> : null}
           </summary>
           <ul className="mt-2 grid gap-3">
             {activity.knowledge.map((item) => (
@@ -164,12 +182,12 @@ function ExtraLists({ activity }: { activity: KyronContentActivity }) {
   );
 }
 
-function TextList({ access, items, title }: { access: "not_checked"; items: string[]; title: string }) {
+function TextList({ access, items, title }: { access: "not_checked" | null; items: string[]; title: string }) {
   return (
     <details className="rounded-lg border border-border/80 px-3 py-2 text-sm">
       <summary className="flex cursor-pointer flex-wrap items-center gap-1.5">
         <span className="font-medium">{title}</span>
-        <AccessBadge access={access} />
+        {access ? <AccessBadge access={access} /> : null}
       </summary>
       <ol className="mt-2 grid list-decimal gap-1 pl-5">
         {items.map((item) => (

@@ -88,6 +88,9 @@ describe("QA's scene setup check", () => {
       proposalAttempted: true,
       escalationReason: expect.stringContaining("Scene 1: This scene's layout shows a picture"),
     });
+    // Left for the person's check of the content and scenes, not sent to Kyron Studio.
+    expect(finding?.escalationReason).toContain("left for your check of the content and scenes");
+    expect(finding?.escalationReason).not.toContain("Kyron Studio");
 
     // The person fixes the scene in Kyron; the re-check no longer reports it.
     const fixed = await check([scene("no-picture", { layout: "image_info", hasImage: true, generationFailed: false })]);

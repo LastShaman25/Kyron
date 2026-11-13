@@ -3,7 +3,7 @@ import "server-only";
 import path from "node:path";
 
 import { runWithLogContext } from "@/server/logging/context";
-import { courseBudgetProblem } from "@/server/production/service";
+import { courseBudgetProblem, courseBudgetShareUsed } from "@/server/production/service";
 import { logEvent } from "@/server/logging/writer";
 import type {
   QaContentSourceKind,
@@ -18,6 +18,7 @@ import { RenderNotSentError } from "./content-errors";
 import {
   ContentSourceUnavailableError,
   resolveContentSource,
+  videoOffReason,
   type LessonContentSource,
 } from "./content-sources";
 import {
@@ -70,12 +71,13 @@ import {
   computeOutcome,
   createRunRecord,
   isBlocking,
+  isKyronLessonRun,
   isUnresolvedBlocking,
   mergeEvaluation,
   stageForStep,
   totalTokens,
 } from "./run-records";
-import { buildSnapshot } from "./snapshot";
+import { buildSnapshot, isActivityFieldPath } from "./snapshot";
 import { transcribeMedia, transcriptionAvailable, TRANSCRIPTION_UNAVAILABLE } from "./transcription";
 import type { QaStep, ScriptEvaluatorId, StoredQaRun, VideoPollState } from "./types";
 
@@ -94,6 +96,20 @@ const DEFAULT_STEP_RETRY_MS = 30_000;
 // The first render plus one re-render after fixing the narration.
 const MAX_VIDEO_RENDERS = 2;
 const DRIVER_BATCH_SIZE = 2;
+// Kyron lesson runs: after this many revision rounds, blocking findings that
+// are still open stop being retried, so fix-and-recheck cannot loop.
+const MAX_REVISION_ROUNDS = 4;
+// Kyron lesson runs fix minor findings once, in the first round, at most this
+// many per run, and only while less than this share of the run's token budget
+// and of the course's model budget is used, so a minor fix rarely runs out of
+// budget (stopRun keeps one that does from blocking the run).
+const MAX_AUTO_MINOR_FIXES = 10;
+const AUTO_MINOR_BUDGET_SHARE = 0.5;
+// Minor findings about these are never fixed automatically: length is the
+// person's choice of length level, the video's narration is fixed by a
+// re-render, and QA cannot change a scene's picture or layout.
+const NO_AUTO_MINOR_EVALUATORS: ReadonlySet<QaFinding["evaluator"]> = new Set(["length", "media", "human"]);
+const NO_AUTO_MINOR_CRITERIA: ReadonlySet<string> = new Set(["structure.scene-setup"]);
 const MAX_TRANSCRIPT_STORED = 50_000;
 const AGENT_NAME = "QA agent";
 const VERDICT_ORDER = ["resolves", "partial", "does_not_resolve", "introduces_error"] as const;
@@ -169,10 +185,10 @@ export async function processNextStep(runId: string): Promise<StoredQaRun | null
 
       try {
         result = lastAttemptUnfinished(run, step)
-          ? stepFailure(run, step, new StepInterruptedError())
+          ? stepFailure(run, step, new StepInterruptedError(), await failedRoundShare(run, step))
           : await executeStep(run, step);
       } catch (error) {
-        result = stepFailure(run, step, error);
+        result = stepFailure(run, step, error, await failedRoundShare(run, step));
       }
 
       const released = await releaseRun(
@@ -261,9 +277,9 @@ async function executeStep(run: StoredQaRun, step: QaStep): Promise<StepResult> 
     case "check":
       return checkStep(run, step.evaluator, step.activityIds);
     case "decide":
-      return decideStep(run, source);
+      return decideStep(run, source, await courseShareForMinors(run));
     case "revise":
-      return reviseStep(run, lesson, source);
+      return reviseStep(run, lesson, source, await courseShareForMinors(run));
     case "verify":
       return verifyStep(run, lesson, source);
     case "recheck":
@@ -340,28 +356,68 @@ async function checkStep(
   };
 }
 
-function decideStep(run: StoredQaRun, source: LessonContentSource): StepResult {
+// The share of the course's model budget spent, which decides whether a
+// Kyron lesson fixes its minor findings itself (see autoMinors). Other runs
+// fix no minor findings on their own, so nothing is read for them.
+async function courseShareForMinors(run: StoredQaRun): Promise<number> {
+  return isKyronLessonRun(run) && run.workspaceId ? courseBudgetShareUsed(run.workspaceId) : 0;
+}
+
+// For a failed revise: the same share, so the minors the budget kept out of
+// the round are not marked as tried. 1 (no minor in the round) for other
+// steps or when the spend cannot be read; the round counts either way.
+async function failedRoundShare(run: StoredQaRun, step: QaStep | undefined): Promise<number> {
+  return step?.kind === "revise" ? courseShareForMinors(run).catch(() => 1) : 1;
+}
+
+function decideStep(run: StoredQaRun, source: LessonContentSource, courseShareUsed: number): StepResult {
   const unresolved = run.findings.filter(isUnresolvedBlocking);
-  const candidates = revisionCandidates(run, source.writable);
+  const candidates = revisionCandidates(run, source.writable, courseShareUsed);
+  const kyronLesson = isKyronLessonRun(run);
+  // After the last round a Kyron lesson stops retrying its open blocking
+  // findings. The narration fix before a re-render has its own limit.
+  const roundsUsed = kyronLesson && (run.revisionRounds ?? 0) >= MAX_REVISION_ROUNDS;
+  const stopped = roundsUsed
+    ? candidates.ready.filter((finding) => finding.evaluator !== "media" && finding.status !== "accepted")
+    : [];
+  const ready = candidates.ready.filter((finding) => !stopped.includes(finding));
   const exhausted = candidates.exhausted.map((finding) => finding.id);
+  const stoppedIds = stopped.map((finding) => finding.id);
+  // On a Kyron lesson nobody decides these; the QA record lists them.
+  const escalatedWord = kyronLesson ? "not fixed by QA" : "escalated";
 
-  const escalateExhausted = (current: StoredQaRun) =>
-    exhausted.length === 0
-      ? current
-      : appendEvent(
-          updateFindings(current, exhausted, (finding) => ({
-            ...finding,
-            status: "escalated",
-            // Keeps the verifier's note about the last attempt, if any.
-            escalationReason: [`Still failing after ${MAX_REPAIR_ATTEMPTS} automatic fixes.`, finding.escalationReason]
-              .filter(Boolean)
-              .join(" "),
-          })),
-          "warn",
-          `${exhausted.length} finding(s) escalated after ${MAX_REPAIR_ATTEMPTS} fix attempts.`,
-        );
+  // Keeps the verifier's note about the last attempt, if any.
+  const withReason = (reason: string) => (finding: QaFinding): QaFinding => ({
+    ...finding,
+    status: "escalated",
+    escalationReason: [reason, finding.escalationReason].filter(Boolean).join(" "),
+  });
+  const escalateExhausted = (current: StoredQaRun) => {
+    const settled =
+      exhausted.length === 0
+        ? current
+        : appendEvent(
+            updateFindings(current, exhausted, withReason(`Still failing after ${MAX_REPAIR_ATTEMPTS} automatic fixes.`)),
+            "warn",
+            `${exhausted.length} finding(s) ${escalatedWord} after ${MAX_REPAIR_ATTEMPTS} fix attempts.`,
+          );
+    const capped =
+      stoppedIds.length === 0
+        ? settled
+        : appendEvent(
+            updateFindings(
+              settled,
+              stoppedIds,
+              withReason(`Still open after ${MAX_REVISION_ROUNDS} revision rounds, so QA stopped retrying.`),
+            ),
+            "warn",
+            `${stoppedIds.length} finding(s) ${escalatedWord}: QA stops retrying after ${MAX_REVISION_ROUNDS} revision rounds.`,
+          );
 
-  if (candidates.ready.some((finding) => finding.evaluator !== "media")) {
+    return noteMinorsLeft(capped);
+  };
+
+  if (ready.some((finding) => finding.evaluator !== "media")) {
     return { next: [{ kind: "revise" }, { kind: "recheck" }], update: escalateExhausted };
   }
 
@@ -388,16 +444,17 @@ function decideStep(run: StoredQaRun, source: LessonContentSource): StepResult {
             escalationReason: "The video narration still differs from the script after a re-render.",
           })),
           "warn",
-          "Escalated narration problems after a re-render.",
+          kyronLesson
+            ? "QA could not fix the narration problems after a re-render."
+            : "Escalated narration problems after a re-render.",
         ),
     };
   }
 
   // QA's own checks and fixes are done. A generated Kyron lesson now waits for
-  // a person to review the template and approve it before any video is
-  // rendered (rendering uses Kyron credits). Nothing above waits for anyone.
-  const awaitsRender =
-    run.target === "lesson" && run.source === "kyron_mcp" && run.videoJobId === null && run.media === null;
+  // a person to check its content and scenes and approve it before any video
+  // is rendered (rendering uses Kyron credits). Nothing above waits for anyone.
+  const awaitsRender = kyronLesson && run.videoJobId === null && run.media === null;
 
   if (!awaitsRender) {
     return { next: [{ kind: "finalize" }], update: escalateExhausted };
@@ -411,7 +468,7 @@ function decideStep(run: StoredQaRun, source: LessonContentSource): StepResult {
 
     return {
       next: [{ kind: "finalize" }],
-      update: (current) => markRenderingOff(escalateExhausted(current), source.supportsVideo),
+      update: (current) => markRenderingOff(escalateExhausted(current), source),
     };
   }
 
@@ -461,7 +518,10 @@ function requestRenderApproval(run: StoredQaRun): StoredQaRun {
   );
 }
 
-function markRenderingOff(run: StoredQaRun, supportsVideo: boolean): StoredQaRun {
+function markRenderingOff(
+  run: StoredQaRun,
+  { supportsVideo, videoBlockedBy }: Pick<LessonContentSource, "supportsVideo" | "videoBlockedBy">,
+): StoredQaRun {
   if (supportsVideo || !run.renderApproval || run.renderApproval.renderingOff) {
     return run;
   }
@@ -469,7 +529,7 @@ function markRenderingOff(run: StoredQaRun, supportsVideo: boolean): StoredQaRun
   return appendEvent(
     { ...run, renderApproval: { ...run.renderApproval, renderingOff: true } },
     "info",
-    "The content and scenes are approved, but video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.",
+    `The content and scenes are approved, but no video was requested. ${videoOffReason(videoBlockedBy)}`,
   );
 }
 
@@ -480,8 +540,9 @@ async function reviseStep(
   run: StoredQaRun,
   lesson: QaLesson,
   source: LessonContentSource,
+  courseShareUsed: number,
 ): Promise<StepResult> {
-  const { ready } = revisionCandidates(run, source.writable);
+  const { ready } = revisionCandidates(run, source.writable, courseShareUsed);
 
   if (ready.length === 0) {
     return { next: [], update: (current) => current };
@@ -571,9 +632,10 @@ async function reviseStep(
     const outcome = outcomes.get(finding.id);
 
     if (outcome?.escalationReason) {
-      const label = outcome.status === "escalated" ? "Escalated" : "Did not apply the suggestion for";
-
-      messages.push({ level: "warn", message: `${label} ${describeFinding(finding)}: ${outcome.escalationReason}` });
+      messages.push({
+        level: "warn",
+        message: `${outcomeLabel(run, finding, outcome)} ${describeFinding(finding)}: ${outcome.escalationReason}`,
+      });
     }
   }
 
@@ -585,6 +647,7 @@ async function reviseStep(
           ...updateFindings(current, [...outcomes.keys()], (finding) =>
             applyOutcome(finding, outcomes.get(finding.id)),
           ),
+          revisionRounds: (current.revisionRounds ?? 0) + 1,
           snapshotId: after?.id ?? current.snapshotId,
           unverifiedChanges: applied.map((revision) => ({
             activityId: revision.activityId,
@@ -982,7 +1045,7 @@ async function finalizeStep(run: StoredQaRun): Promise<StepResult> {
   };
 }
 
-function stepFailure(run: StoredQaRun, step: QaStep, error: unknown): StepResult {
+function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShareUsed = 1): StepResult {
   const original = error instanceof RenderRequestError || error instanceof RenderNotSentError ? error.original : error;
   const message = describeError(original);
   const configuration = configurationProblem(original);
@@ -1095,20 +1158,36 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown): StepResult
       return {
         next: [],
         update: (current) => {
-          const unresolved = current.findings.filter(isRevisable).map((finding) => finding.id);
+          // The minors in the failed round, with the course's spend read when
+          // the step failed: a minor the budget kept out is left untouched.
+          const autoMinorIds = new Set(autoMinors(current, courseShareUsed).map((finding) => finding.id));
+          const unresolved = current.findings
+            .filter((finding) => isRevisable(finding) || autoMinorIds.has(finding.id))
+            .map((finding) => finding.id);
 
           return appendEvent(
-            updateFindings(current, unresolved, (finding) =>
-              isBlocking(finding)
-                ? {
-                    ...finding,
-                    proposalAttempted: true,
-                    status: "escalated",
-                    escalationReason: `Automatic revision failed: ${message}`,
-                  }
-                : // A suggestion a person applied stays a suggestion; it never blocks submission.
-                  { ...finding, status: "open", escalationReason: `Not applied: ${message}` },
-            ),
+            {
+              ...updateFindings(current, unresolved, (finding) =>
+                isBlocking(finding)
+                  ? {
+                      ...finding,
+                      proposalAttempted: true,
+                      status: "escalated",
+                      escalationReason: `Automatic revision failed: ${message}`,
+                    }
+                  : // A suggestion a person applied stays a suggestion; it never
+                    // blocks submission. A minor QA tried to fix gets a note and
+                    // is not tried again.
+                    {
+                      ...finding,
+                      status: "open",
+                      escalationReason: `Not applied: ${message}`,
+                      proposalAttempted: autoMinorIds.has(finding.id) || finding.proposalAttempted,
+                    },
+              ),
+              // The failed round counts, so it is not started again without end.
+              revisionRounds: (current.revisionRounds ?? 0) + 1,
+            },
             "error",
             `Revision failed: ${message}`,
           );
@@ -1132,8 +1211,14 @@ function isPendingSuggestion(finding: QaFinding): boolean {
 
 // Stops a run that cannot go on. When the only work left is a suggestion a
 // person applied to a course setup, the run finishes with its earlier outcome
-// and the suggestion is marked, so a suggestion never blocks submission.
+// and the suggestion is marked, so a suggestion never blocks submission. A
+// Kyron lesson stopped during QA's own fixes, with nothing blocking left,
+// goes on to the person's check of the course instead (stopFixes).
 function stopRun(run: StoredQaRun, message: string): StepResult {
+  if (stoppedInFixesOnly(run)) {
+    return stopFixes(message);
+  }
+
   const suggestionOnly =
     run.target === "course_setup" &&
     !run.findings.some(isUnresolvedBlocking) &&
@@ -1168,6 +1253,79 @@ function stopRun(run: StoredQaRun, message: string): StepResult {
         "warn",
         `Stopped working on the applied suggestion: ${message}`,
       ),
+  };
+}
+
+// A Kyron lesson stopped inside a revision round (the revise, the independent
+// check or the re-check after them; run.pendingSteps[0] is the stopped step)
+// before anyone approved it, with no blocking finding left to fix and none
+// changed by QA: only QA's own minor fixes. Its first checks, the re-checks
+// after a blocking fix and anything after an approval still block. Nothing
+// revisable is left, so the decide step that follows starts no new round and
+// cannot come back here.
+function stoppedInFixesOnly(run: StoredQaRun): boolean {
+  const step = run.pendingSteps[0];
+  const inRound =
+    step?.kind === "revise" ||
+    step?.kind === "verify" ||
+    ((step?.kind === "check" || step?.kind === "recheck") && (run.revisionRounds ?? 0) > 0);
+
+  return (
+    inRound &&
+    isKyronLessonRun(run) &&
+    !run.renderApproval &&
+    run.videoJobId === null &&
+    !run.findings.some(isRevisable) &&
+    !run.findings.some((finding) => isBlocking(finding) && finding.repairAttempts > 0)
+  );
+}
+
+// Ends the round instead of blocking, so the course still reaches the person's
+// check: each minor finding the round took on gets a note saying whether its
+// change was written, and the round counts, so no minor is fixed again.
+function stopFixes(message: string): StepResult {
+  return {
+    next: [{ kind: "decide" }],
+    update: (current) => {
+      const round = new Set(roundMinors(current).map((finding) => finding.id));
+
+      return appendEvent(
+        {
+          ...current,
+          findings: current.findings.map((finding) => {
+            if (isBlocking(finding) || finding.status !== "open" || finding.decision !== null) {
+              return finding;
+            }
+
+            // Stopped before the revision agent ran.
+            if (round.has(finding.id)) {
+              return { ...finding, proposalAttempted: true, escalationReason: `Not applied: ${message}` };
+            }
+
+            // Written but not re-checked. A change the independent check undid
+            // has no patch left and keeps its own note; a finding its re-check
+            // already reported again on the changed course is left for decide.
+            return finding.repairAttempts > 0 &&
+              finding.proposedPatch &&
+              !finding.escalationReason &&
+              finding.snapshotId !== current.snapshotId
+              ? {
+                  ...finding,
+                  proposalAttempted: true,
+                  proposedPatch: null,
+                  escalationReason: `Applied, but not re-checked: ${message}`,
+                }
+              : finding;
+          }),
+          revisionRounds: Math.max(current.revisionRounds ?? 0, 1),
+          unverifiedChanges: [],
+          patchedFields: [],
+          pendingSteps: [{ kind: "decide" }],
+        },
+        "warn",
+        `Stopped QA's fixes: ${message}`,
+      );
+    },
   };
 }
 
@@ -1296,29 +1454,82 @@ function checkSteps(
   ];
 }
 
-// Unresolved blocking findings, plus any finding a person accepted: a minor
-// suggestion is fixed only when someone applies it.
+// Unresolved blocking findings, plus any finding a person accepted. On a
+// course setup a minor suggestion is fixed only when someone applies it; a
+// Kyron lesson also fixes its minor findings itself (see autoMinors).
 function isRevisable(finding: QaFinding): boolean {
   return isUnresolvedBlocking(finding) || finding.status === "accepted";
 }
 
-// Findings the revision agent should work on now, and those that already
-// used up their automatic attempts.
+// A minor finding a Kyron lesson run fixes on its own, without anyone
+// applying it. Strict, so a fix never starts an endless fix-and-recheck loop
+// or a change after the person's approval: before any approval, in the first
+// revision round only, once per finding, on a text field of one activity
+// (never lesson-wide settings), and not about length, the video's narration
+// or a scene's setup. Whether the course can be written is checked with the
+// source (revisionCandidates).
+function isAutoMinor(run: StoredQaRun, finding: QaFinding): boolean {
+  return (
+    isKyronLessonRun(run) &&
+    !run.renderApproval &&
+    (run.revisionRounds ?? 0) === 0 &&
+    !isBlocking(finding) &&
+    finding.status === "open" &&
+    finding.decision === null &&
+    finding.activityId !== null &&
+    finding.fieldPath !== null &&
+    isActivityFieldPath(finding.fieldPath) &&
+    !NO_AUTO_MINOR_EVALUATORS.has(finding.evaluator) &&
+    !NO_AUTO_MINOR_CRITERIA.has(finding.criterionId) &&
+    finding.repairAttempts === 0 &&
+    !finding.proposalAttempted &&
+    !finding.escalationReason
+  );
+}
+
+// The minor findings this run fixes on its own: at most a few, and only while
+// most of its token budget and of its course's model budget (courseShareUsed,
+// the share spent) is left.
+function autoMinors(run: StoredQaRun, courseShareUsed: number): QaFinding[] {
+  if (
+    totalTokens(run.usage) >= run.tokenBudget * AUTO_MINOR_BUDGET_SHARE ||
+    courseShareUsed >= AUTO_MINOR_BUDGET_SHARE
+  ) {
+    return [];
+  }
+
+  return roundMinors(run);
+}
+
+// The minor findings a first revision round takes on, whatever the budgets.
+function roundMinors(run: StoredQaRun): QaFinding[] {
+  return run.findings.filter((finding) => isAutoMinor(run, finding)).slice(0, MAX_AUTO_MINOR_FIXES);
+}
+
+// Findings the revision agent should work on now, and the blocking findings
+// that already used up their automatic attempts.
 function revisionCandidates(
   run: StoredQaRun,
   writable: boolean,
+  courseShareUsed: number,
 ): { ready: QaFinding[]; exhausted: QaFinding[] } {
   const ready: QaFinding[] = [];
   const exhausted: QaFinding[] = [];
+  // Fixed only where QA can write; otherwise they stay as they are.
+  const minors = new Set(writable ? autoMinors(run, courseShareUsed).map((finding) => finding.id) : []);
 
-  for (const finding of run.findings.filter(isRevisable)) {
-    if (!writable) {
+  for (const finding of run.findings) {
+    if (minors.has(finding.id)) {
+      ready.push(finding);
+    } else if (!isRevisable(finding)) {
+      continue;
+    } else if (!writable) {
       if (!finding.proposalAttempted) {
         ready.push(finding);
       }
     } else if (finding.status === "accepted" || finding.repairAttempts < MAX_REPAIR_ATTEMPTS) {
       ready.push(finding);
-    } else {
+    } else if (isBlocking(finding)) {
       exhausted.push(finding);
     }
   }
@@ -1383,12 +1594,13 @@ function revisionOutcome(
 ): RevisionOutcome {
   const plan = plans.find((candidate) => candidate.revision.findingIds.includes(finding.id));
   const proposedPatch = plan ? toPatch(plan.revision) : null;
-  const escalate = (escalationReason: string): RevisionOutcome => ({
-    proposedPatch,
-    status: "escalated",
-    escalationReason,
-    applied: false,
-  });
+  // A minor finding QA fixes on its own is never escalated: it stays open
+  // with a note saying why QA left it. Blocking findings and suggestions a
+  // person accepted escalate as before.
+  const escalate = (escalationReason: string): RevisionOutcome =>
+    isBlocking(finding) || finding.status === "accepted"
+      ? { proposedPatch, status: "escalated", escalationReason, applied: false }
+      : { proposedPatch, status: "open", escalationReason, applied: false };
 
   if (!plan && finding.evaluator === "media") {
     return { proposedPatch: null, status: null, escalationReason: null, applied: false };
@@ -1423,6 +1635,44 @@ function revisionOutcome(
 
   // The content cannot be written here; the change stays proposed.
   return { proposedPatch, status: null, escalationReason: null, applied: false };
+}
+
+// How the timeline names a finding QA did not fix this round.
+function outcomeLabel(run: StoredQaRun, finding: QaFinding, outcome: RevisionOutcome): string {
+  if (outcome.status === "escalated") {
+    return isKyronLessonRun(run) ? "Could not fix" : "Escalated";
+  }
+
+  return isBlocking(finding) || finding.status === "accepted"
+    ? "Did not apply the suggestion for"
+    : "Left the minor finding";
+}
+
+// A minor finding QA changed once that is still open after the re-check (or
+// was not re-checked): QA does not try again, and the note says so (Kyron
+// lesson runs).
+function noteMinorsLeft(run: StoredQaRun): StoredQaRun {
+  if (!isKyronLessonRun(run)) {
+    return run;
+  }
+
+  const left = run.findings
+    .filter(
+      (finding) =>
+        !isBlocking(finding) &&
+        finding.status === "open" &&
+        finding.decision === null &&
+        finding.repairAttempts > 0 &&
+        !finding.escalationReason,
+    )
+    .map((finding) => finding.id);
+
+  return left.length === 0
+    ? run
+    : updateFindings(run, left, (finding) => ({
+        ...finding,
+        escalationReason: "QA changed this once and does not change a minor finding twice.",
+      }));
 }
 
 function applyOutcome(finding: QaFinding, outcome: RevisionOutcome | undefined): QaFinding {

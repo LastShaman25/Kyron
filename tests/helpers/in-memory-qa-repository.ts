@@ -6,7 +6,7 @@ import type {
   QaRubricApproval,
   StoredQaRun,
 } from "@/server/qa/types";
-import type { QaContentVersionDetail, QaLesson, QaLessonSnapshot, QaRunTarget } from "@/types/api";
+import type { KyronCourseReview, QaContentVersionDetail, QaLesson, QaLessonSnapshot, QaRunTarget } from "@/types/api";
 
 // Mirrors server/qa/repository.ts without a database, for pipeline tests.
 export function createInMemoryQaRepository() {
@@ -80,6 +80,20 @@ export function createInMemoryQaRepository() {
     },
     async getSnapshot(id: string) {
       return snapshots.has(id) ? clone(snapshots.get(id)!) : null;
+    },
+    async attachSnapshotReview(id: string, review: KyronCourseReview, reviewHash: string) {
+      const snapshot = snapshots.get(id);
+
+      if (snapshot && !snapshot.review) {
+        snapshots.set(id, clone({ ...snapshot, review, reviewHash }));
+      }
+    },
+    async markSnapshotReviewUnavailable(id: string) {
+      const snapshot = snapshots.get(id);
+
+      if (snapshot && !snapshot.review) {
+        snapshots.set(id, clone({ ...snapshot, reviewUnavailable: true as const }));
+      }
     },
     async saveRun(run: StoredQaRun) {
       runs.set(run.id, clone(run));

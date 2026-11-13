@@ -1,6 +1,6 @@
 # Kyron Course QA Agent
 
-Status as of November 2, 2026. Source proposal:
+Status as of November 13, 2026. Source proposal:
 `Kyron_QA_Agent_Implementation_Plan.docx` (October 20, 2026).
 
 ## Goal
@@ -8,7 +8,10 @@ Status as of November 2, 2026. Source proposal:
 Fully automate course video generation. Quality checks run **inside the
 generation runtime**, not as a separate tool: every course setup is checked and
 fixed before Kyron builds it, and every generated lesson is checked once Kyron
-finishes. People handle escalated exceptions and a small random audit.
+finishes. On a generated Kyron course a person makes one decision: approving
+its content and scenes before the videos render. QA's results, including what
+it could not fix, are on the QA record. People still decide course-setup
+escalations and handle a small random audit.
 
 **Pilot scope:** Stevens CPE courses created by this launcher (rubric domain
 `cpe`). A second rubric pack for high-school AI lessons (`hs-ai`) exists for the
@@ -22,12 +25,12 @@ Generate course setup ──► setup check (inline) ──► revision agent: s
                                                    └► critical/unfixable → proposed version, escalated
 Create course draft ──► submit gate: setup check current and passing? ──► Kyron draft (public API)
 Server-side poller ──► Kyron reports "done" ──► generated-lesson check starts automatically
-Lesson check ──► read through Kyron MCP (scenes, conversations, vocabulary)
-             ──► checks ──► revision agent writes safe fixes scene by scene (lock version, read back)
-             ──► independent verifier: a fix that adds an error is reverted and escalated
-             ──► re-check ──► awaiting approval: the owner checks the content, the scenes and the module report
-             ──► approved ──► render video in Kyron (QA_KYRON_VIDEO) ──► narration check from captions
-             ──► mismatch: fix narration and re-render once ──► review: escalations, human checks, publish (manual)
+Lesson check ──► read through Kyron MCP (scenes, conversations, vocabulary, plus a review copy of the course)
+             ──► checks ──► revision agent writes fixes scene by scene (lock version, read back), minor ones too
+             ──► independent verifier: a fix that adds an error is reverted; QA retries or records it as not fixed
+             ──► re-check ──► awaiting approval: the owner checks the course content and scenes (step 4)
+             ──► approved ──► render video in Kyron (on by default; QA_KYRON_VIDEO) ──► narration check from captions
+             ──► mismatch: fix narration and re-render once ──► QA record: what QA could not fix; publish (manual)
 ```
 
 Every state of the content along the way (as read, as revised, as proposed) is
@@ -68,7 +71,8 @@ validated (lengths, allowed durations and types) before they are written.
 `server/qa/revision-agent.ts`. One `revise` step per round replaces the earlier
 one-fix-per-finding repair:
 
-1. All open blocking findings go to the revision model (`OPENAI_REVISION_MODEL`,
+1. All open blocking findings (on a generated Kyron course, in the first round,
+   also its minor findings; see below) go to the revision model (`OPENAI_REVISION_MODEL`,
    default `gpt-6-luna`, medium effort, strict JSON, `store: false`) together
    with the content, the source references, the checker's suggested values as
    hints, and the list of fields it may edit. One call returns one coherent set
@@ -80,16 +84,38 @@ one-fix-per-finding repair:
 3. Each change is decided with the policy (`decideRepair`): every proposed
    change is applied automatically where the content can be written, critical
    findings, answer keys and lesson settings included (since Nov 4, 2026). Only
-   `propose_only` holds changes back. A change a person accepted from an
-   escalation is applied exactly as approved.
+   `propose_only` holds changes back. A change a person accepted from a
+   course-setup escalation is applied exactly as approved (a lesson finding
+   cannot be accepted; an admin can still reject or waive it).
 4. Applied changes are written with a read before and after each field; a
    concurrent edit stops the round and escalates. The content is then re-read,
    saved as a new version, checked by the independent verifier, and the
    affected checks re-run. A change the verifier rejects is undone and the
    finding goes back to the revision agent with the verifier's reason. At most
-   two rounds per finding; a finding still failing after that escalates.
+   two rounds per finding; a finding still failing after that escalates. On a
+   generated Kyron course an escalated finding is shown as **Not fixed by QA**
+   on the QA record and nobody is asked to decide it (still stored as
+   `escalated`).
 5. Changes that cannot be applied (pasted content, or ones needing approval) are
    saved as a **proposed** version, downloadable in the paste format.
+
+**Generated Kyron courses (since Nov 13, 2026).** Nothing waits on a person
+except the approval of the content and scenes:
+
+- QA fixes a minor finding itself only when all of these hold: QA can write to
+  the course; there is no approval yet; it is the first revision round; the
+  finding names an activity text field; it is not about length, video
+  narration, a human check or scene setup (`structure.scene-setup`); it has had
+  no attempt yet; at most 10 per run; and the run has used under half its token
+  budget. These limits stop endless fix-and-recheck loops and a run that blocks
+  on its budget with nothing to approve.
+- A minor QA does not fix stays open with a note saying why, and is never
+  escalated. A minor QA changed once is not changed again.
+- After 4 revision rounds the remaining blocking findings (other than
+  narration) stop being retried and are recorded as not fixed by QA.
+- Course setups and pasted lessons keep the earlier behaviour. Minor setup
+  suggestions keep the **Apply** button, because the setup is the person's own
+  plan while they edit it.
 
 Model calls are logged under purpose `qa.revision` with tokens and cost.
 
@@ -118,8 +144,10 @@ format. Log purge does not delete versions.
 Structural rules, source fidelity (claims vs. workspace references), assessment
 (questions solved with the key hidden), objective coverage and audience fit,
 cross-field consistency, length against the chosen level, and — once a video
-is available — narration vs. transcript. Tutor behavior and visuals are
-recorded as human checks.
+is available — narration vs. transcript. On pasted lessons, tutor behavior and
+visuals are recorded as human checks. Generated Kyron courses get none (since
+Nov 13, 2026): the owner's approval of the content and scenes takes the visuals
+check's place. The rubric is unchanged.
 
 The structural rule "No placeholder or nonsense text" (since Nov 11, 2026)
 treats test or nonsense text as a major finding, so QA rewrites it like any
@@ -153,7 +181,8 @@ narration at 150 words per minute, plus 2 minutes per learner turn for a
 conversation (one turn per question-bank item, 3 when Kyron gives none) and
 1 minute per multiple-choice question. A length closer to another level's
 target than to the chosen one is a minor finding with a "needs review" check,
-flagged for a person; QA never changes lengths and they never block. Setup QA
+listed on the QA record with each topic's video length; QA never changes
+lengths and they never block. Setup QA
 likewise reports on the chosen level but never changes it.
 
 ## Production jobs
@@ -167,10 +196,10 @@ stage from the durable records and logs every change (`production.stage`):
 | Course setup | Setup generated, checked and fixed; waiting for the Kyron draft |
 | Kyron generating | The draft exists; Kyron is generating |
 | Lesson QA | Reading, checking, revising and verifying the lesson |
-| Awaiting approval | QA is done; the owner checks the content and scenes and approves them to render video |
+| Awaiting approval | QA is done; the owner checks the course content and scenes (step 4) and approves them to render video |
 | Video | Rendering in Kyron and checking the narration |
-| Needs review | What a person must do is listed (escalations, human checks, video) |
-| Ready | Script, video and human checks passed; publishing stays manual |
+| Needs review | What a person must do is listed (video; for course setups and pasted lessons also escalations and human checks) |
+| Ready | Script and video checks passed (and human checks, on pasted lessons); publishing stays manual |
 | Blocked | Kyron failed, configuration missing, or the course budget is spent |
 
 Kyron's draft status also turns "error" (or "started") during later video
@@ -211,10 +240,14 @@ README). The app is the only caller; models never get tools.
 - **Protected**: answer keys and lesson settings (`lesson.title`, `audience`,
   `objective`) are marked as high-impact on each change and applied
   automatically like other fixes (since Nov 4, 2026).
-- **Switches**: `QA_KYRON_WRITES` (`test-only` by default: drafts named
-  "[QA Test] …"; `all`; `off`) and `QA_KYRON_VIDEO` (`off` by default; renders
-  use Kyron credits). Without write permission or outside the switch, fixes are
-  saved as proposed versions.
+- **Switches**: `QA_KYRON_WRITES` and `QA_KYRON_VIDEO`, each `off`,
+  `test-only` (drafts named "[QA Test] …") or `all`. Both default to `all` when
+  unset or empty (since Nov 13, 2026; before, `test-only` and `off`). An
+  explicit value wins over the default, so `QA_KYRON_VIDEO=off` is the kill
+  switch; any other value counts as off. Rendering also needs writes, uses
+  Kyron credits and starts only after a person approves the content and
+  scenes. Without write permission or outside the switch, fixes are saved as
+  proposed versions.
 
 ## Independent verifier
 
@@ -222,17 +255,50 @@ After the revision agent writes changes, `server/qa/verifier.ts` reviews each
 one in a fresh call with different instructions and high reasoning effort
 (purpose `qa.verify`): resolves, partial, does not resolve, or introduces an
 error. A change that introduces an error is written back to its previous value,
-saved as a version by "QA verifier", and its findings are escalated.
+saved as a version by "QA verifier", and its findings go back to the revision
+agent with the verifier's reason. A finding still failing after two attempts
+escalates (on a generated Kyron course: recorded as not fixed by QA).
 
 ## Video and narration loop
 
 When QA has finished its own checks and fixes on a generated Kyron lesson, the
 run waits in **Awaiting approval** (`QaRun.renderApproval`): the workspace owner
-opens `/drafts/[id]/review` ("Check content & scenes"), reads every scene (grouped
-by topic) and the module report, and approves it (`POST /api/qa/runs/[id]/approve-render`). Flagged
-or escalated items do not hide the approval; they are listed for the reviewer.
-The approval is refused if the lesson changed in Kyron since QA checked it (QA
-then checks it again). Only then does the run ask Kyron to render the lesson,
+opens `/drafts/[id]/review` (step 4, "Check content & scenes"), checks the
+course content and approves it (`POST /api/qa/runs/[id]/approve-render`). That
+approval is the only decision a person makes on a generated course. The page
+shows the course content only, as QA left it after its fixes:
+
+- **Course:** the lesson fields.
+- **Presentation:** Kyron's settings and the video format (the CPE or Stevens
+  background, opening and closing pages, as found in the course).
+- **Assets by topic:** each topic's objectives, enduring understandings and
+  essential questions, then each asset: its scenes by video part (setup,
+  on-screen text, narration, with a **Show picture** button), or its script;
+  questions with their options, correct answers and explanation or model
+  answer; model answers, question bank, knowledge and misconceptions.
+- **Vocabulary** and **lesson misconceptions**.
+
+The approval card says what approving does: with rendering on it renders the
+videos (Kyron credits); with rendering off it records the approval and renders
+nothing. QA's findings and fixes are not on this page: they are on the QA
+record (below), linked from it.
+
+The content comes from a review copy QA stores on its snapshot (`review`),
+built from the same Kyron read as QA's own checked content and without links.
+`GET /api/qa/runs/[id]/course-review` serves it once per approval snapshot,
+outside the polled run data. A check made before the review copy existed reads
+the draft once and keeps the copy only while QA's content hash still matches.
+**Show picture** reads only a scene that is in that run's review copy, from
+Kyron (read-only), and streams its picture through
+`GET /api/qa/runs/[id]/scene-picture` (https only; PNG, JPEG, WebP or GIF; at
+most 10 MB; 20 s). The signed link never reaches the browser, the database or
+the logs. The CPE/Stevens background is the app's own file
+(`GET /api/qa/runs/[id]/format-background`).
+
+The approval is refused if the lesson changed in Kyron since QA checked it,
+in QA's checked content (`contentHash`) or in the review copy (`reviewHash`,
+which leaves out what Kyron changes on its own: render status, pictures, the
+unpublished flag); QA then checks it again. Only then does the run ask Kyron to render the lesson,
 check the render status every 30 s, and compare Kyron's captions with the
 approved script. The render is still running while `validate_lesson` lists a
 missing video for an activity that has not failed; it failed when a narrated
@@ -267,23 +333,40 @@ A failed render is never retried on its own: the review page offers
 **Run QA again**, which needs a new approval. Since Nov 11, 2026 (the first
 live render missed a failed Introduction video). If they differ, the agent may adjust the
 scene narration and the lesson is rendered once more; a second mismatch is
-escalated. One approval covers at most two renders; "Run again" starts a new
+recorded as not fixed by QA. One approval covers at most two renders; "Run again" starts a new
 run that needs a new approval. Only the workspace owner or the admin can
 approve, only the latest check of the lesson, and only while no video is
 attached. A failed render request is never retried, and a request interrupted
 after Kyron accepted it is not sent again, so one failure cannot pay for two
 renders. Approval is refused while the run's token budget or the course budget
-is spent, because the video could not be checked afterwards. With
-`QA_KYRON_VIDEO=off` the approval is recorded and nothing is rendered; once
-rendering is on, the owner approves again to render. A fix applied after a
-render makes the narration check stale, so the run cannot reach Verified until
-the video is checked again.
+is spent, because the video could not be checked afterwards. Rendering is on
+by default since Nov 13, 2026. With rendering off (`QA_KYRON_VIDEO=off`, or
+writes off) the approval is recorded and nothing is rendered. Such a course
+never renders by itself once rendering is turned on: the page then offers
+**Render now (uses Kyron credits)**, which checks the course against Kyron
+like any approval, records a fresh approval and renders. A fix applied after a render makes the narration check stale, so the
+run cannot reach Verified until the video is checked again.
 
-The module report shows, per module: the topic and learning objective of each
-asset, each topic's video length and its category, what QA found and fixed
-(before and after), items flagged for human review and why, and a preview link
-per asset (the draft's Kyron preview plus a link to the asset on the review
-page). Activity and practice lengths are checked but not shown.
+## QA record
+
+QA's results live on the QA record (`/qa/runs/[id]`), not on the approval page.
+For a lesson run it shows:
+
+- **Course report:** each topic's video length and its category, and each
+  asset with its type (asset names link to the asset on Check content &
+  scenes); what QA fixed (before and after); what was resolved on re-check;
+  what QA noted and why it did not change it; and what QA could not fix.
+  Activity and practice lengths are checked but not shown.
+- **Render panel** (generated Kyron courses): whether rendering is on, the
+  video format result (with **Run QA again to apply it** when it failed), the
+  approval (requested, who and when, renders used of allowed), the render
+  status with Kyron's or QA's message, and **Copy report for Kyron support**.
+  Nothing on it starts a render.
+- **References:** the workspace sources QA checked against, with their text
+  collapsed.
+- The human checks panel only on runs that have human checks.
+
+No Kyron links are shown.
 
 ## Defect library
 
@@ -309,14 +392,15 @@ automatically. CSV/JSON export feeds the testing sets.
 | 2 | QA runs inline in generation and submission, with a time budget; leftovers continue in the worker or an open page. | QA is part of the runtime and cannot depend on an open browser. |
 | 3 | Our server is the only Kyron MCP caller. Models never receive tools; repairs are structured patches the server validates. | Untrusted content must not steer writes. |
 | 4 | Every write is re-read before and after; a concurrent edit escalates. | Never overwrite a person's change. |
-| 5 | `QA_AUTONOMY_POLICY=auto`: every proposed fix applies automatically, critical findings and answer keys included; each is read back, verified independently and re-checked; at most two attempts. Writes stay limited by `QA_KYRON_WRITES`. | QA runs without a person in the loop (decided Nov 4, 2026); a person sees only findings that two attempts could not fix. |
+| 5 | `QA_AUTONOMY_POLICY=auto`: every proposed fix applies automatically, critical findings and answer keys included; each is read back, verified independently and re-checked; at most two attempts. Writes stay limited by `QA_KYRON_WRITES`. | QA runs without a person in the loop (decided Nov 4, 2026); a person sees only findings that two attempts could not fix. On a generated Kyron course these are listed as "Not fixed by QA" on the QA record, and nobody decides them (Nov 13, 2026). |
 | 5a | One revision agent (`gpt-6-luna`) resolves all open findings per round; the server validates and applies its changes. | Related changes stay consistent, and corrections use a pinned model. |
 | 5b | Every content state is saved as a numbered version with before/after per field. | A full audit trail of what the agents changed and why. |
 | 6 | Missing evidence is NOT_TESTED, never PASS; a run with untested required checks ends **Incomplete**. | A green summary must not hide gaps. |
 | 7 | Video generation starts only after QA finishes and the owner approves the content and scenes; at most one re-render per approval; a failed render request is not retried; publishing is not built. | Cost control; the user checks the content and scenes before credits are spent (Nov 11, 2026); `AGENTS.md`. |
 | 7a | One durable production job per course, advanced by one scheduler; a server-side poller replaces the open-page dependency. | Courses move without anyone watching a page. |
 | 7b | An independent verifier reviews every applied fix and can undo it. | The agent that wrote a fix does not grade it. |
-| 7c | Kyron writes are controlled by `QA_KYRON_WRITES`: "[QA Test]" drafts only while the harness was validated; `all` since Nov 9, 2026. | Safe testing first, then QA fixes every draft. |
+| 7c | Kyron writes are controlled by `QA_KYRON_WRITES`: "[QA Test]" drafts only while the harness was validated; `all` since Nov 9, 2026. Since Nov 13, 2026 `all` is also the code default for `QA_KYRON_WRITES` and `QA_KYRON_VIDEO`; an explicit `off` or `test-only` still wins. | Safe testing first, then QA fixes every draft; renders still wait for the owner's approval of the content and scenes. |
+| 7d | On a generated Kyron course, approving the content and scenes (step 4) is the only human step. QA fixes minor findings itself within strict limits, creates no human checks, and lists what it could not fix on the QA record; QA's results are on the QA record only. | Decided Nov 13, 2026: one clear decision for the person, everything else automated. Course setups keep their **Apply** button and escalations. |
 | 8 | OpenAI `gpt-6-luna`, medium effort (high for the verifier), strict JSON, `store: false`, token budget per run. With `AI_GATEWAY_API_KEY` the same calls go through Vercel AI Gateway as `openai/gpt-6-luna`, pinned to OpenAI; transcription stays on `OPENAI_API_KEY`. | Configured and tested; one key for deployment on Vercel. |
 | 9 | Admins and developers see QA across the team; other users see their own. | Review needs one shared queue. |
 
@@ -362,7 +446,7 @@ rows each time. Uploaded videos for narration checks stay on local disk under
 |---|---|---|
 | Drafts, sources, batches, QA on own workspaces | ✓ | ✓ |
 | QA overview across the team, logs, export | ✓ | ✓ |
-| Kyron connection, rubric approval, escalation decisions, audits, human checks | ✓ | — |
+| Kyron connection, rubric approval, finding decisions (escalations: course setups and pasted lessons), audits, human checks | ✓ | — |
 | Model prices, log purge | ✓ | — |
 
 ## Status
@@ -371,7 +455,8 @@ rows each time. Uploaded videos for narration checks stay on local disk under
 |---|---|
 | Access-code sign-in, roles, localhost guard | Done |
 | Kyron MCP sign-in and tool explorer | Connected (read; write after reconnect) |
-| Kyron lesson read, scene-level write, video render and captions | Done; writes limited to "[QA Test]" drafts, video off by default |
+| Kyron lesson read, scene-level write, video render and captions | Done; writes and renders on for every draft by default (Nov 13, 2026); renders wait for the owner's approval |
+| Check content & scenes (course content only, pictures through the app) and the QA record | Done (Nov 13, 2026); not yet checked live in the browser |
 | QA in the generation runtime (setup check, submit gate, lesson check trigger) | Done |
 | Generated-lesson checks, revision agent, independent verifier, narration loop | Done |
 | Production jobs, scheduler and server-side poller | Done |
@@ -421,11 +506,11 @@ as NOT_TESTED.
 
 | Stage | Meaning |
 |---|---|
-| Awaiting approval | QA finished; the content and scenes wait for the owner's check and approval before any video is rendered. |
-| Passed | Automated checks passed. For lessons, video narration and human checks are still needed. |
-| Verified | Lesson script, video narration and human checks all passed. |
-| Changes proposed | Blocking findings remain, with proposed changes to apply in Kyron Studio. |
-| Needs decision | Escalated findings wait for the admin. |
+| Awaiting approval | QA finished; the course content and scenes wait for the owner's check and approval (step 4) before any video is rendered. |
+| Passed | Automated checks passed. For pasted lessons, video narration and human checks are still needed. A generated Kyron course stays here while its video is not checked, or when QA could not fix some findings ("QA could not fix N finding(s); see the QA record."). |
+| Verified | Lesson script and video narration passed: on a generated Kyron course with nothing left unfixed, on a pasted lesson with its human checks passed too. |
+| Changes proposed | Blocking findings remain, with proposed changes to apply in Kyron Studio (QA could not write to the content). |
+| Needs decision | Escalated findings on course setups and pasted lessons wait for the admin. On a generated Kyron course the label reads "Not fixed by QA"; it no longer ends in this stage and never waits for a decision. |
 | Incomplete | No blocking findings, but a required check could not run (for example, no sources). |
 | Blocked | Cannot continue: waiting for Kyron MCP, missing configuration, or the token budget. |
 

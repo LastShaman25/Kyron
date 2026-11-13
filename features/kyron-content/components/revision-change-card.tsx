@@ -11,6 +11,7 @@ const LIVE_STATUS: Record<LiveStatus, { label: string; variant: "success" | "war
   applied_later: { label: "Applied later", variant: "info" },
   not_checked: { label: "Not compared", variant: "neutral" },
 };
+const KYRON_LESSON = { source: "kyron_mcp", target: "lesson" } as const;
 
 // One field change: where it is, the finding behind it, the text before and
 // after with the changed words marked, and whether Kyron still holds it.
@@ -58,7 +59,8 @@ export function RevisionChangeCard({
 
 function FindingSummary({ finding }: { finding: KyronRevisionFinding }) {
   const severity = severityDisplay(finding.severity);
-  const status = findingStatusDisplay(finding.status);
+  // These are findings on a generated Kyron course.
+  const status = findingStatusDisplay(finding.status, KYRON_LESSON);
 
   return (
     <div className="grid gap-1 rounded-md bg-muted/50 p-2 text-sm">

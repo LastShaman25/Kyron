@@ -38,7 +38,7 @@ function RunRow({ run }: { run: QaRunSummary }) {
           {TARGET_LABELS[run.target]} · {DOMAIN_LABELS[run.domain]} · {formatDateTime(run.createdAt)}
         </p>
         <p className="flex flex-wrap items-center gap-2 text-sm">
-          <StageBadge stage={run.stage} />
+          <StageBadge run={run} stage={run.stage} />
           <span className="text-muted-foreground">
             {run.blockingFindings} blocking of {run.totalFindings} finding(s)
           </span>

@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, Film, LoaderCircle, RefreshCw } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -8,44 +9,56 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { approveQaRender } from "@/features/qa/api";
 import { formatDateTime, messageFromError } from "@/features/qa/labels";
+import {
+  approvalEffect,
+  approvalView,
+  canRenderNow,
+  renderingOffNotice,
+  writeBlockedNotice,
+} from "@/features/template-review/approval-state";
 import type { QaRunDetailResponse } from "@/types/api";
 
-// Step 4 → 5: the person who checked the content and scenes lets rendering start.
+// Step 4 → 5: the person who checked the course's content and scenes approves
+// it. With video rendering on, approving renders the videos. QA's findings and
+// fixes are on the QA record, not here.
 export function ApprovalCard({
   detail,
-  flaggedCount,
   onChanged,
   onRerun,
 }: {
   detail: QaRunDetailResponse;
-  flaggedCount: number;
   onChanged: (detail: QaRunDetailResponse | null) => void;
   onRerun: (runId: string) => Promise<void>;
 }) {
   const run = detail.run;
-  const approval = run.renderApproval ?? null;
+  const view = approvalView(detail);
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Film aria-hidden="true" className="size-4" />
-          Approve and render
+          {detail.videoRenderingOn ? "Approve and render" : "Approve the course"}
         </CardTitle>
-        <CardDescription>
-          Video is rendered only after you approve the content and scenes. Rendering uses Kyron credits.
-        </CardDescription>
+        <CardDescription>{approvalEffect(detail.videoRenderingOn)}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3 text-sm">
-        {detail.pendingStepCount > 0 && approval?.status !== "approved" ? (
-          <p className="flex items-center gap-2 text-muted-foreground" role="status">
-            <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-            QA is checking and fixing the content and scene setup ({run.stageMessage}). The approval opens when it
-            finishes.
-          </p>
-        ) : approval?.status === "pending" ? (
-          <ApproveControl flaggedCount={flaggedCount} onChanged={onChanged} runId={run.id} />
-        ) : approval?.status === "approved" ? (
+        {!detail.contentWritable && view !== "approved" ? (
+          <p className="text-warning-foreground">{writeBlockedNotice(detail.writeBlockedBy)}</p>
+        ) : null}
+        {view === "working" ? (
+          <div className="grid gap-1" role="status">
+            <p className="flex items-center gap-2 text-muted-foreground">
+              <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+              QA is checking and fixing the course…
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {run.stageMessage} The course appears here for your approval when QA finishes.
+            </p>
+          </div>
+        ) : view === "pending" ? (
+          <ApproveControl onChanged={onChanged} runId={run.id} videoRenderingOn={detail.videoRenderingOn} />
+        ) : view === "approved" ? (
           <ApprovedState detail={detail} onChanged={onChanged} onRerun={onRerun} />
         ) : (
           <p className="text-muted-foreground">{run.stageMessage}</p>
@@ -56,13 +69,13 @@ export function ApprovalCard({
 }
 
 function ApproveControl({
-  flaggedCount,
   onChanged,
   runId,
+  videoRenderingOn,
 }: {
-  flaggedCount: number;
   onChanged: (detail: QaRunDetailResponse | null) => void;
   runId: string;
+  videoRenderingOn: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [working, setWorking] = useState(false);
@@ -86,19 +99,14 @@ function ApproveControl({
 
   return (
     <div className="grid gap-3">
-      <p>
-        QA finished checking and fixing the content and scenes.{" "}
-        {flaggedCount > 0
-          ? `${flaggedCount} item(s) are flagged for your review in the report below.`
-          : "Nothing is flagged for review."}{" "}
-        Check the content, the scenes and the report, then approve.
-      </p>
+      <p>QA finished checking and fixing the course. Check its content and scenes below, then approve it.</p>
       {error ? <InlineNotice tone="error">{error}</InlineNotice> : null}
       {confirming ? (
         <div className="grid gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3">
           <p>
-            Approving starts video rendering in Kyron and uses Kyron credits. It covers up to two renders: the first,
-            and one re-render if QA has to fix the narration afterwards.
+            {videoRenderingOn
+              ? "Approving renders the videos in Kyron and uses Kyron credits. It covers up to two renders: the first, and one re-render if QA has to fix the narration afterwards."
+              : approvalEffect(false)}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button disabled={working} onClick={() => void approve()} type="button">
@@ -113,7 +121,7 @@ function ApproveControl({
       ) : (
         <Button className="w-fit" onClick={() => setConfirming(true)} type="button">
           <CheckCircle2 aria-hidden="true" />
-          Approve and render video
+          {videoRenderingOn ? "Approve and render video" : "Approve the course"}
         </Button>
       )}
     </div>
@@ -140,13 +148,17 @@ function ApprovedState({
         Approved by {approval?.decidedBy ?? "a person"} on {formatDateTime(approval?.decidedAt ?? null)}.
       </p>
       {approval?.renderingOff && !run.media ? (
-        <>
-          <InlineNotice>
-            Video rendering is turned off on this site (QA_KYRON_VIDEO), so no video was requested. Once the admin
-            turns it on, approve again to render.
-          </InlineNotice>
-          <RenderAgain onChanged={onChanged} runId={run.id} />
-        </>
+        canRenderNow(detail) ? (
+          <>
+            <InlineNotice>
+              You approved the course while video rendering was off on this site, so nothing was rendered. Rendering
+              is on now; the videos render only when you ask.
+            </InlineNotice>
+            <RenderNow onChanged={onChanged} runId={run.id} />
+          </>
+        ) : (
+          <InlineNotice>{renderingOffNotice(detail.videoBlockedBy)}</InlineNotice>
+        )
       ) : run.media?.status === "checked" ? (
         <p className="text-muted-foreground">The video was rendered and its narration checked. {run.stageMessage}</p>
       ) : run.media?.status === "failed" || stopped ? (
@@ -163,8 +175,9 @@ function ApprovedState({
   );
 }
 
-// The render or its check failed: say why, and offer a fresh QA check, which
-// waits for a new approval before anything is rendered again.
+// The render or its check failed: say why, point to the QA record for the
+// details (and the report for Kyron support), and offer a fresh QA check,
+// which waits for a new approval before anything is rendered again.
 function RenderFailed({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun: (runId: string) => Promise<void> }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -188,63 +201,41 @@ function RenderFailed({ detail, onRerun }: { detail: QaRunDetailResponse; onReru
       <span className="grid gap-2">
         <span>{run.media?.message ?? run.stageMessage}</span>
         <span>
-          {run.media?.status === "failed" ? "Check the video in Kyron Studio first. " : ""}
-          Running QA again checks the content and scenes (a few model calls; QA may fix content in Kyron) and waits
-          for a new approval before rendering. Each render re-renders every video in the lesson.
+          The{" "}
+          <Link className="font-medium underline underline-offset-4" href={`/qa/runs/${run.id}`}>
+            QA record
+          </Link>{" "}
+          has the details{run.media?.status === "failed" ? " and a report to copy for Kyron support" : ""}.
+        </span>
+        <span>
+          Running QA again checks the course again (a few model calls; QA may fix content in Kyron) and waits for a
+          new approval before rendering. Each render re-renders every video in the lesson.
         </span>
         {error ? <span>{error}</span> : null}
-        <span className="flex flex-wrap gap-2">
+        <span>
           <Button disabled={working} onClick={() => void rerun()} size="sm" type="button" variant="outline">
             {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <RefreshCw aria-hidden="true" />}
             Run QA again
           </Button>
-          {run.media?.status === "failed" ? <CopySupportReport detail={detail} /> : null}
         </span>
       </span>
     </InlineNotice>
   );
 }
 
-// A failed render that may be Kyron's own problem: a report to send to Kyron
-// support, from what the app recorded. No signed links are included.
-function CopySupportReport({ detail }: { detail: QaRunDetailResponse }) {
-  const [copied, setCopied] = useState(false);
-  const run = detail.run;
-  const report = [
-    `Kyron draft ${detail.lesson.kyronLessonId ?? "unknown"}: the lesson videos failed to render.`,
-    `What the app saw: ${run.media?.message ?? run.stageMessage}`,
-    `Render approved ${formatDateTime(run.renderApproval?.decidedAt ?? null)}; QA run ${run.id}.`,
-  ].join("\n");
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(report);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  return (
-    <Button onClick={() => void copy()} size="sm" type="button" variant="ghost">
-      {copied ? "Copied" : "Copy report for Kyron support"}
-    </Button>
-  );
-}
-
-function RenderAgain({ onChanged, runId }: { onChanged: (detail: QaRunDetailResponse | null) => void; runId: string }) {
+// One click renders a course that was approved while rendering was off.
+function RenderNow({ onChanged, runId }: { onChanged: (detail: QaRunDetailResponse | null) => void; runId: string }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function approve() {
+  async function render() {
     setWorking(true);
     setError(null);
 
     try {
       onChanged(await approveQaRender(runId));
     } catch (approvalError) {
-      setError(messageFromError(approvalError, "The approval could not be saved."));
+      setError(messageFromError(approvalError, "The render could not be started."));
     } finally {
       setWorking(false);
     }
@@ -253,9 +244,9 @@ function RenderAgain({ onChanged, runId }: { onChanged: (detail: QaRunDetailResp
   return (
     <div className="grid gap-2">
       {error ? <InlineNotice tone="error">{error}</InlineNotice> : null}
-      <Button className="w-fit" disabled={working} onClick={() => void approve()} type="button" variant="outline">
-        {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <CheckCircle2 aria-hidden="true" />}
-        Approve again and render (uses Kyron credits)
+      <Button className="w-fit" disabled={working} onClick={() => void render()} type="button" variant="outline">
+        {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Film aria-hidden="true" />}
+        Render now (uses Kyron credits)
       </Button>
     </div>
   );

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   restStatus: { status: "done", status_message: "" },
   restReads: 0,
   reads: [] as string[],
+  // The purpose each read-only session was opened with, in order.
+  readPurposes: [] as unknown[],
   // The activities read in full, in order.
   activityReads: [] as number[],
   // A read tool that fails, with this error.
@@ -113,7 +115,11 @@ vi.mock("@/server/kyron-mcp/service", async () => {
   };
 
   return {
-    withKyronReader: async (run: (reader: typeof read) => unknown) => run(read),
+    withKyronReader: async (run: (reader: typeof read) => unknown, purpose?: string) => {
+      mocks.readPurposes.push(purpose);
+
+      return run(read);
+    },
     withKyronWriter: async (run: (session: { read: typeof read; write: typeof write }) => unknown) => run({ read, write }),
     hasKyronWriteAccess: async () => mocks.writeAccess,
   };
@@ -121,7 +127,7 @@ vi.mock("@/server/kyron-mcp/service", async () => {
 
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
 import { ContentConflictError, RenderNotSentError } from "@/server/qa/content-errors";
-import { resolveContentSource } from "@/server/qa/content-sources";
+import { resolveContentSource, videoOffReason } from "@/server/qa/content-sources";
 import { evaluateAssessment } from "@/server/qa/evaluators/assessment";
 import {
   buildActivityUpdate,
@@ -131,13 +137,15 @@ import {
   applyKyronVideoFormat,
   FORMAT_CLOSING_TITLE,
   FORMAT_OPENING_TITLE,
+  parseKyronLessonData,
   readKyronBuildProblems,
   readKyronLessonData,
+  readKyronLessonRecords,
   readKyronRenderStatus,
   requestKyronRender,
   writeKyronField,
 } from "@/server/qa/kyron-lesson";
-import { buildSnapshot } from "@/server/qa/snapshot";
+import { buildSnapshot, hashPacket, reviewFingerprint } from "@/server/qa/snapshot";
 import type { QaLesson, QaRubricPack } from "@/types/api";
 
 import fixture from "./fixtures/kyron-lesson-23930.json";
@@ -151,6 +159,7 @@ beforeEach(() => {
   mocks.restStatus = { status: "done", status_message: "" };
   mocks.restReads = 0;
   mocks.reads = [];
+  mocks.readPurposes = [];
   mocks.activityReads = [];
   mocks.failRead = null;
   mocks.lessonPatch = {};
@@ -193,6 +202,80 @@ describe("reading a Kyron lesson", () => {
 
     expect(output.checks.map((check) => check.status)).toEqual(["not_applicable", "not_applicable"]);
     expect(output.usage).toEqual([]);
+  });
+});
+
+describe("one read for QA's packet and the course review", () => {
+  // QA's content hash of this fixture, computed with the read as it was
+  // before the split (Nov 13, 2026). It must not move: a pending approval is
+  // refused when the hash differs, and each refusal starts a new QA run.
+  const HASH_BEFORE_SPLIT = "78ec63978768db617c3d92376bf1e8336b4fdb1d2af564ea53b5f35204cc45bc";
+  const lesson = { title: "[QA Test] PDEs", kyronLessonId: 14826 } as QaLesson;
+
+  it("keeps QA's packet and content hash exactly as before the split", async () => {
+    const packet = { ...mapKyronLesson(await readKyronLessonData(14826)), references: [] };
+    const split = { ...mapKyronLesson(parseKyronLessonData(await readKyronLessonRecords(14826))), references: [] };
+
+    expect(split).toEqual(packet);
+    expect(hashPacket(packet)).toBe(HASH_BEFORE_SPLIT);
+  });
+
+  it("calls the same read-only tools in the same order", async () => {
+    await readKyronLessonRecords(14826);
+
+    expect(mocks.reads).toEqual([
+      "get_lesson_collection",
+      "get_lesson",
+      "list_lesson_sections",
+      "list_lesson_activities",
+      "get_lesson_activity",
+      "get_lesson_activity",
+      "get_lesson_activity",
+      "list_vocabulary_items",
+    ]);
+    expect(mocks.activityReads).toEqual([504101, 504105, 504106]);
+    expect(mocks.writes).toEqual([]);
+  });
+
+  it("returns the review with QA's packet from one read, outside QA's hash", async () => {
+    const packet = await (await resolveContentSource("kyron_mcp", lesson)).readLesson(lesson);
+    const snapshot = buildSnapshot({ createdBy: "t", lessonId: "l", packet, source: "kyron_mcp" });
+
+    expect(mocks.reads.filter((name) => name === "get_lesson_collection")).toHaveLength(1);
+    expect(packet.review?.activities.map((activity) => activity.id)).toEqual(["504101", "504105", "504106"]);
+    expect(snapshot.contentHash).toBe(HASH_BEFORE_SPLIT);
+    expect(snapshot.review).toEqual(packet.review);
+    expect(snapshot.reviewHash).toBe(reviewFingerprint(packet.review!));
+    expect(JSON.stringify(snapshot)).not.toMatch(/https?:|link removed/);
+  });
+
+  it("labels the read as a course review read when a person's review asked for it", async () => {
+    const source = await resolveContentSource("kyron_mcp", lesson);
+    const forQa = await source.readLesson(lesson);
+    const forReview = await source.readLesson(lesson, { forReview: true });
+
+    expect(mocks.readPurposes).toEqual(["qa.read", "review.view"]);
+    expect(forReview).toEqual(forQa);
+  });
+
+  it("refuses the same malformed responses as before", async () => {
+    const records = await readKyronLessonRecords(14826);
+
+    expect(() => parseKyronLessonData({ ...records, vocabulary: { items: [] } })).toThrow(/vocabulary list is missing/);
+    expect(() => parseKyronLessonData({ ...records, activities: [{ name: "no id" }] })).toThrow(/activity has no id/);
+    expect(() => parseKyronLessonData({ ...records, collection: { id: 14826 } })).toThrow(/draft 14826 has no draft lesson/);
+  });
+
+  it("keeps the format's pages in the review, labelled, while QA's copy leaves them out", async () => {
+    mocks.extraScenes = { "504101": [{ id: 3, scene_order: -1, scene_title: FORMAT_OPENING_TITLE, scene_narration: "Welcome." }] };
+
+    const packet = await (await resolveContentSource("kyron_mcp", lesson)).readLesson(lesson);
+    const intro = packet.review?.activities.find((activity) => activity.id === "504101");
+
+    expect(intro?.scenes[0]).toMatchObject({ title: FORMAT_OPENING_TITLE, formatPage: "opening", narration: "Welcome." });
+    expect(packet.activities.find((activity) => activity.id === "504101")?.scenes?.map((scene) => scene.title)).not.toContain(
+      FORMAT_OPENING_TITLE,
+    );
   });
 });
 
@@ -783,25 +866,117 @@ describe("requesting a Kyron render", () => {
 
 describe("when the harness may change Kyron content", () => {
   const lesson = (title: string) => ({ title, kyronLessonId: 14826 }) as QaLesson;
+  const source = (title: string) => resolveContentSource("kyron_mcp", lesson(title));
 
-  it("writes only to test drafts by default, and never without write permission", async () => {
-    expect((await resolveContentSource("kyron_mcp", lesson("[QA Test] PDEs"))).writable).toBe(true);
-    expect((await resolveContentSource("kyron_mcp", lesson("PDEs for CPE"))).writable).toBe(false);
+  it("writes to every draft and allows rendering by default, and never without write permission", async () => {
+    for (const title of ["[QA Test] PDEs", "PDEs for CPE"]) {
+      expect(await source(title)).toMatchObject({ writable: true, supportsVideo: true });
+    }
+
+    // An empty value is the same as an unset one.
+    process.env.QA_KYRON_WRITES = " ";
+    process.env.QA_KYRON_VIDEO = "";
+    expect(await source("PDEs for CPE")).toMatchObject({ writable: true, supportsVideo: true });
 
     mocks.writeAccess = false;
 
-    expect((await resolveContentSource("kyron_mcp", lesson("[QA Test] PDEs"))).writable).toBe(false);
+    expect(await source("[QA Test] PDEs")).toMatchObject({ writable: false, supportsVideo: false });
   });
 
-  it("follows the write and video switches", async () => {
-    process.env.QA_KYRON_WRITES = "off";
-    expect((await resolveContentSource("kyron_mcp", lesson("[QA Test] PDEs"))).writable).toBe(false);
+  it("allows rendering by default without starting a render", async () => {
+    await source("PDEs for CPE");
 
-    process.env.QA_KYRON_WRITES = "all";
-    expect((await resolveContentSource("kyron_mcp", lesson("PDEs for CPE"))).supportsVideo).toBe(false);
+    expect(mocks.writes).toEqual([]);
+  });
+
+  it("follows an explicit write switch, and renders nothing without writes", async () => {
+    process.env.QA_KYRON_WRITES = "off";
+    expect(await source("[QA Test] PDEs")).toMatchObject({ writable: false, supportsVideo: false });
+
+    process.env.QA_KYRON_VIDEO = "all";
+    expect((await source("[QA Test] PDEs")).supportsVideo).toBe(false);
+
+    process.env.QA_KYRON_WRITES = "test-only";
+    expect(await source("[QA Test] PDEs")).toMatchObject({ writable: true, supportsVideo: true });
+    expect(await source("PDEs for CPE")).toMatchObject({ writable: false, supportsVideo: false });
+  });
+
+  it("follows an explicit video switch", async () => {
+    process.env.QA_KYRON_VIDEO = "off";
+    expect(await source("[QA Test] PDEs")).toMatchObject({ writable: true, supportsVideo: false });
 
     process.env.QA_KYRON_VIDEO = "test-only";
-    expect((await resolveContentSource("kyron_mcp", lesson("[QA Test] PDEs"))).supportsVideo).toBe(true);
-    expect((await resolveContentSource("kyron_mcp", lesson("PDEs for CPE"))).supportsVideo).toBe(false);
+    expect((await source("[QA Test] PDEs")).supportsVideo).toBe(true);
+    expect((await source("PDEs for CPE")).supportsVideo).toBe(false);
+  });
+
+  it("treats a value it does not know as off", async () => {
+    process.env.QA_KYRON_VIDEO = "yes";
+    expect(await source("PDEs for CPE")).toMatchObject({ writable: true, supportsVideo: false });
+
+    process.env.QA_KYRON_WRITES = "true";
+    expect(await source("PDEs for CPE")).toMatchObject({ writable: false, supportsVideo: false });
+  });
+
+  it("refuses to render through a source with rendering off, before calling Kyron", async () => {
+    process.env.QA_KYRON_VIDEO = "off";
+
+    await expect((await source("PDEs for CPE")).requestVideo(lesson("PDEs for CPE"))).rejects.toThrow(
+      /rendering is turned off on this site \(QA_KYRON_VIDEO\)/,
+    );
+    expect(mocks.reads).toEqual([]);
+    expect(mocks.writes).toEqual([]);
+  });
+
+  it("says whether a switch or the Kyron connection stops writes and rendering", async () => {
+    const causes = async () => {
+      const { videoBlockedBy, writeBlockedBy } = await source("PDEs for CPE");
+
+      return { videoBlockedBy, writeBlockedBy };
+    };
+
+    expect(await causes()).toEqual({ writeBlockedBy: null, videoBlockedBy: null });
+
+    // Both switches allow it, but the Kyron connection cannot write.
+    mocks.writeAccess = false;
+    expect(await causes()).toEqual({ writeBlockedBy: "kyron_access", videoBlockedBy: "kyron_access" });
+
+    // A switch is named first: reconnecting Kyron would not lift it.
+    process.env.QA_KYRON_VIDEO = "off";
+    expect(await causes()).toEqual({ writeBlockedBy: "kyron_access", videoBlockedBy: "QA_KYRON_VIDEO" });
+
+    process.env.QA_KYRON_WRITES = "off";
+    expect(await causes()).toEqual({ writeBlockedBy: "QA_KYRON_WRITES", videoBlockedBy: "QA_KYRON_VIDEO" });
+
+    // With writes off, rendering is off because of the write switch.
+    mocks.writeAccess = true;
+    process.env.QA_KYRON_VIDEO = "all";
+    expect(await causes()).toEqual({ writeBlockedBy: "QA_KYRON_WRITES", videoBlockedBy: "QA_KYRON_WRITES" });
+
+    process.env.QA_KYRON_WRITES = "all";
+    process.env.QA_KYRON_VIDEO = "off";
+    expect(await causes()).toEqual({ writeBlockedBy: null, videoBlockedBy: "QA_KYRON_VIDEO" });
+  });
+
+  it("refuses writes and renders without write permission, naming the Kyron connection", async () => {
+    mocks.writeAccess = false;
+
+    const kyron = await source("PDEs for CPE");
+
+    await expect(kyron.writeField(lesson("PDEs for CPE"), "504101", "narration", "Hello")).rejects.toThrow(
+      "the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.",
+    );
+    await expect(kyron.requestVideo(lesson("PDEs for CPE"))).rejects.toThrow(/^Video rendering is off: the Kyron connection/);
+    await expect(kyron.requestVideo(lesson("PDEs for CPE"))).rejects.not.toThrow(/QA_KYRON/);
+    expect(mocks.writes).toEqual([]);
+  });
+
+  it("names the switch only when a switch stops rendering", () => {
+    expect(videoOffReason("QA_KYRON_VIDEO")).toBe("Video rendering is turned off on this site (QA_KYRON_VIDEO).");
+    expect(videoOffReason("QA_KYRON_WRITES")).toBe("Video rendering is turned off on this site (QA_KYRON_WRITES).");
+    expect(videoOffReason("kyron_access")).toBe(
+      "Video rendering is off: the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.",
+    );
+    expect(videoOffReason(null)).toBe("Video rendering is turned off.");
   });
 });

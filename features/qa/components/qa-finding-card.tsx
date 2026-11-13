@@ -10,7 +10,7 @@ import {
   FindingStatusBadge,
   SeverityBadge,
 } from "@/features/qa/components/qa-badges";
-import { formatDateTime, messageFromError } from "@/features/qa/labels";
+import { formatDateTime, isKyronLesson, messageFromError } from "@/features/qa/labels";
 import type {
   QaFinding,
   QaFindingDecisionRequest,
@@ -33,12 +33,16 @@ export function QaFindingCard({
   const criterion = detail.criteria.find((candidate) => candidate.id === finding.criterionId);
   const activity = detail.snapshot?.activities.find((candidate) => candidate.id === finding.activityId);
   const decidable = isAdmin && (finding.status === "escalated" || finding.status === "open");
+  // QA applies its own fixes to a generated Kyron course; a person only
+  // rejects a false alarm or waives a finding there. Pasted lessons and
+  // course setups keep "Accept change".
+  const kyronLesson = isKyronLesson(detail.run);
 
   return (
     <article className="grid gap-3 rounded-lg border border-border/80 p-4">
       <header className="flex flex-wrap items-center gap-2">
         <SeverityBadge severity={finding.severity} />
-        <FindingStatusBadge status={finding.status} />
+        <FindingStatusBadge run={detail.run} status={finding.status} />
         <h3 className="text-sm font-medium">{criterion?.title ?? finding.criterionId}</h3>
       </header>
 
@@ -65,7 +69,7 @@ export function QaFindingCard({
         </dd>
         <dt className="text-muted-foreground">Change</dt>
         <dd>
-          <ProposedChange finding={finding} />
+          <ProposedChange finding={finding} kyronLesson={kyronLesson} />
         </dd>
         <dt className="text-muted-foreground">Retest</dt>
         <dd>{finding.retest}</dd>
@@ -80,13 +84,13 @@ export function QaFindingCard({
       ) : null}
 
       {decidable ? (
-        <DecisionForm finding={finding} onChanged={onChanged} runId={detail.run.id} />
+        <DecisionForm canAccept={!kyronLesson} finding={finding} onChanged={onChanged} runId={detail.run.id} />
       ) : null}
     </article>
   );
 }
 
-function ProposedChange({ finding }: { finding: QaFinding }) {
+function ProposedChange({ finding, kyronLesson }: { finding: QaFinding; kyronLesson: boolean }) {
   if (finding.proposedPatch) {
     return (
       <div className="grid gap-2">
@@ -105,7 +109,11 @@ function ProposedChange({ finding }: { finding: QaFinding }) {
 
   return (
     <span className="text-muted-foreground">
-      {finding.proposalAttempted ? "No automatic fix; a person needs to decide." : finding.expectedBehavior}
+      {finding.proposalAttempted
+        ? kyronLesson
+          ? "QA could not fix this automatically."
+          : "No automatic fix; a person needs to decide."
+        : finding.expectedBehavior}
     </span>
   );
 }
@@ -126,10 +134,12 @@ export function TextBox({ label, text, tone }: { label: string; text: string; to
 }
 
 function DecisionForm({
+  canAccept,
   finding,
   onChanged,
   runId,
 }: {
+  canAccept: boolean;
   finding: QaFinding;
   onChanged: (detail: QaRunDetailResponse) => void;
   runId: string;
@@ -162,16 +172,18 @@ function DecisionForm({
         />
       </label>
       <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={working !== null || !finding.proposedPatch}
-          onClick={() => void decide("accepted")}
-          size="sm"
-          title={finding.proposedPatch ? undefined : "There is no proposed change to accept."}
-          type="button"
-        >
-          {working === "accepted" ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Check aria-hidden="true" />}
-          Accept change
-        </Button>
+        {canAccept ? (
+          <Button
+            disabled={working !== null || !finding.proposedPatch}
+            onClick={() => void decide("accepted")}
+            size="sm"
+            title={finding.proposedPatch ? undefined : "There is no proposed change to accept."}
+            type="button"
+          >
+            {working === "accepted" ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Check aria-hidden="true" />}
+            Accept change
+          </Button>
+        ) : null}
         <Button
           disabled={working !== null || !reason.trim()}
           onClick={() => void decide("rejected")}

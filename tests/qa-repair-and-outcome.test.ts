@@ -192,6 +192,84 @@ describe("run outcome", () => {
     ).toBe("passed");
   });
 
+  it("creates no human checks for a generated Kyron course, and verifies it on the narration check alone", () => {
+    const kyronRun = () =>
+      createRunRecord({ createdBy: "t", lesson, rubric, snapshotId: "s1", source: "kyron_mcp", steps: [], target: "lesson" });
+    const checked = (run: ReturnType<typeof kyronRun>) => ({
+      ...mergeEvaluation(
+        mergeEvaluation(run, {
+          evaluator: "fidelity",
+          output: { checks: [{ criterionId: finding.criterionId, evaluator: "fidelity", activityId: "intro", status: "pass", summary: "" }], findings: [], usage: [] },
+          scope: null,
+          snapshotId: "s1",
+        }),
+        {
+          evaluator: "media",
+          output: { checks: [{ criterionId: "media.narration-match", evaluator: "media", activityId: null, status: "pass", summary: "" }], findings: [], usage: [] },
+          scope: null,
+          snapshotId: "s1",
+        },
+      ),
+      media: { fileName: "Kyron captions", byteSize: 1, source: "kyron_mcp" as const, status: "checked" as const, transcript: "", message: null },
+    });
+
+    expect(kyronRun().humanChecks).toEqual([]);
+    // Pasted lessons keep the rubric's human checks.
+    expect(baseRun().humanChecks.map((check) => check.criterionId)).toEqual(["tutor.runtime-behavior"]);
+    expect(computeOutcome(checked(kyronRun()), rubric)).toEqual({
+      stage: "verified",
+      message: "Script and video narration checks passed.",
+    });
+  });
+
+  it("ends a rendered Kyron course with a finding QA could not fix as passed, pointing to the QA record", () => {
+    const escalated = {
+      ...finding,
+      id: "f1",
+      snapshotId: "s1",
+      status: "escalated" as const,
+      proposedPatch: null,
+      proposalAttempted: true,
+      repairAttempts: 2,
+      escalationReason: "Still failing after 2 automatic fixes.",
+      decision: null,
+      createdAt: "2026-11-13T00:00:00Z",
+    };
+    const run = {
+      ...mergeEvaluation(
+        mergeEvaluation(
+          createRunRecord({ createdBy: "t", lesson, rubric, snapshotId: "s1", source: "kyron_mcp", steps: [], target: "lesson" }),
+          {
+            evaluator: "fidelity",
+            output: { checks: [{ criterionId: finding.criterionId, evaluator: "fidelity", activityId: "intro", status: "fail", summary: "" }], findings: [], usage: [] },
+            scope: null,
+            snapshotId: "s1",
+          },
+        ),
+        {
+          evaluator: "media",
+          output: { checks: [{ criterionId: "media.narration-match", evaluator: "media", activityId: null, status: "pass", summary: "" }], findings: [], usage: [] },
+          scope: null,
+          snapshotId: "s1",
+        },
+      ),
+      media: { fileName: "Kyron captions", byteSize: 1, source: "kyron_mcp" as const, status: "checked" as const, transcript: "", message: null },
+    };
+    const withEscalation = { ...run, findings: [escalated] };
+
+    expect(computeOutcome(withEscalation, rubric)).toEqual({
+      stage: "passed",
+      message: "Script and video narration checks passed. QA could not fix 1 finding(s); see the QA record.",
+    });
+    expect(computeOutcome({ ...withEscalation, media: null }, rubric)).toEqual({
+      stage: "passed",
+      message:
+        "Automated script checks passed. Still needed for verification: video narration check. QA could not fix 1 finding(s); see the QA record.",
+    });
+    // A pasted lesson still asks a person to decide.
+    expect(computeOutcome({ ...withEscalation, source: "manual" }, rubric).stage).toBe("escalated");
+  });
+
   it("says why the video could not be checked when the render failed", () => {
     const failure = 'Kyron could not render the video for "Introduction".';
     const run = {

@@ -39,6 +39,11 @@ export function createRunRecord({
   target: QaRunTarget;
 }): StoredQaRun {
   const now = new Date().toISOString();
+  // A generated Kyron course waits on no human checks: the person's approval
+  // of its content and scenes takes the visuals check's place.
+  const humanCriteria = isKyronLessonRun({ source, target })
+    ? []
+    : rubric.criteria.filter((criterion) => criterion.target === target && criterion.evaluator === "human");
 
   return {
     id: randomUUID(),
@@ -55,16 +60,14 @@ export function createRunRecord({
     stageMessage: "Waiting to start.",
     checks: [],
     findings: [],
-    humanChecks: rubric.criteria
-      .filter((criterion) => criterion.target === target && criterion.evaluator === "human")
-      .map((criterion) => ({
-        criterionId: criterion.id,
-        title: criterion.title,
-        status: "pending",
-        note: null,
-        decidedBy: null,
-        decidedAt: null,
-      })),
+    humanChecks: humanCriteria.map((criterion) => ({
+      criterionId: criterion.id,
+      title: criterion.title,
+      status: "pending",
+      note: null,
+      decidedBy: null,
+      decidedAt: null,
+    })),
     media: null,
     events: [{ at: now, level: "info", message: `Run created by ${createdBy}.` }],
     usage: emptyUsage(),
@@ -121,6 +124,12 @@ export function addUsage(run: StoredQaRun, records: UsageRecord[]): StoredQaRun 
 
 export function totalTokens(usage: QaUsage): number {
   return usage.inputTokens + usage.outputTokens;
+}
+
+// A lesson Kyron generated and QA reads (and may write) through Kyron MCP.
+// Only these runs fix minor findings on their own and wait on no person.
+export function isKyronLessonRun(run: { source: StoredQaRun["source"]; target: QaRunTarget }): boolean {
+  return run.source === "kyron_mcp" && run.target === "lesson";
 }
 
 export function isBlocking(finding: Pick<QaFinding, "severity">): boolean {
@@ -221,13 +230,12 @@ export function computeOutcome(
   run: StoredQaRun,
   rubric: QaRubricPack,
 ): { stage: QaRunStage; message: string } {
-  // QA has done its own work; the template waits for a person's review.
+  // QA has done its own work; the course waits for a person's approval of its
+  // content. What QA did not fix is on the QA record, so nothing is counted here.
   if (run.target === "lesson" && run.renderApproval?.status === "pending" && run.media === null) {
-    const flagged = flaggedForReview(run).length;
-
     return {
       stage: "awaiting_approval",
-      message: `QA finished checking and fixing the content and scenes.${flagged > 0 ? ` ${flagged} item(s) are flagged for human review.` : ""} Check them and approve to start video rendering.`,
+      message: "QA finished checking and fixing the course. Check its content and scenes, then approve it.",
     };
   }
 
@@ -242,27 +250,9 @@ export function computeOutcome(
   return run.renderApproval?.status === "approved" && run.renderApproval.renderingOff
     ? {
         ...outcome,
-        message: `${outcome.message} Content and scenes approved by ${run.renderApproval.decidedBy ?? "a person"}; video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.`,
+        message: `${outcome.message} Content and scenes approved by ${run.renderApproval.decidedBy ?? "a person"}; video rendering is off, so no video was requested.`,
       }
     : outcome;
-}
-
-// Items a person should look at: escalated findings, blocking findings QA
-// could not apply, length misfits, checks that need review or could not run,
-// and human checks not yet done.
-export function flaggedForReview(run: StoredQaRun): string[] {
-  return [
-    ...run.findings
-      .filter((finding) => finding.status === "escalated" || isUnresolvedBlocking(finding))
-      .map((finding) => finding.id),
-    ...run.findings
-      .filter((finding) => finding.evaluator === "length" && finding.status === "open")
-      .map((finding) => finding.id),
-    ...run.checks
-      .filter((check) => check.evaluator !== "length" && (check.status === "needs_review" || check.status === "not_tested"))
-      .map((check) => check.id),
-    ...run.humanChecks.filter((check) => check.status === "pending").map((check) => check.criterionId),
-  ];
 }
 
 function scriptOutcome(
@@ -271,8 +261,11 @@ function scriptOutcome(
 ): { stage: QaRunStage; message: string } {
   const escalated = run.findings.filter((finding) => finding.status === "escalated");
   const unresolved = run.findings.filter(isUnresolvedBlocking);
+  // On a generated Kyron course, what QA could not fix is listed on the QA
+  // record ("Not fixed by QA") and waits on no one's decision.
+  const kyronLesson = isKyronLessonRun(run);
 
-  if (escalated.length > 0) {
+  if (escalated.length > 0 && !kyronLesson) {
     return {
       stage: "escalated",
       message: `${escalated.length} finding(s) need a person's decision.`,
@@ -291,7 +284,10 @@ function scriptOutcome(
   if (incomplete.length > 0) {
     return {
       stage: "incomplete",
-      message: `No blocking problems found, but these required checks did not complete: ${incomplete.join(", ")}.`,
+      message:
+        kyronLesson && escalated.length > 0
+          ? `These required checks did not complete: ${incomplete.join(", ")}. ${notFixedNote(escalated.length)}`
+          : `No blocking problems found, but these required checks did not complete: ${incomplete.join(", ")}.`,
     };
   }
 
@@ -306,6 +302,11 @@ function scriptOutcome(
     run.media?.status === "checked" &&
     narrationChecks.length > 0 &&
     narrationChecks.every((check) => check.status === "pass" && check.snapshotId === run.snapshotId);
+
+  if (kyronLesson) {
+    return kyronLessonOutcome(mediaPassed, escalated.length);
+  }
+
   const humanPassed = run.humanChecks.every((check) => check.status === "pass");
 
   if (mediaPassed && humanPassed) {
@@ -321,6 +322,26 @@ function scriptOutcome(
     stage: "passed",
     message: `Automated script checks passed. Still needed for verification: ${remaining.join(" and ")}.`,
   };
+}
+
+// A generated Kyron course has no human checks (the person approved its
+// content and scenes before the render). It is verified once the video says
+// the script and QA fixed everything it found; otherwise it passes, and what
+// QA could not fix is on the QA record.
+function kyronLessonOutcome(mediaPassed: boolean, notFixed: number): { stage: QaRunStage; message: string } {
+  if (mediaPassed && notFixed === 0) {
+    return { stage: "verified", message: "Script and video narration checks passed." };
+  }
+
+  const checks = mediaPassed
+    ? "Script and video narration checks passed."
+    : "Automated script checks passed. Still needed for verification: video narration check.";
+
+  return { stage: "passed", message: notFixed > 0 ? `${checks} ${notFixedNote(notFixed)}` : checks };
+}
+
+function notFixedNote(count: number): string {
+  return `QA could not fix ${count} finding(s); see the QA record.`;
 }
 
 export function stageForStep(step: QaStep): QaRunStage {
