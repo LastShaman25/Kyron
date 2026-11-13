@@ -24,9 +24,9 @@ import { type DraftWorkspace, type QaRunDetailResponse, VIDEO_FORMAT_LABELS } fr
 
 const WAIT_FOR_RUN_MS = 15_000;
 
-// Steps 3–5 for the workspace owner: Kyron generates the template, QA checks
-// and fixes it, the owner reviews the template and the module report, then
-// approves it so video rendering can start.
+// Steps 3–5 for the workspace owner: Kyron builds the course and QA checks
+// and fixes its content and scene setup, the owner checks the content, the
+// scenes and the module report, then approves so video rendering can start.
 export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
   const [workspace, setWorkspace] = useState<DraftWorkspace | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -117,7 +117,7 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
         description={
           level
             ? `Length: ${LENGTH_LEVEL_LABELS[level]} · ${levelTargetsSummary(level)}`
-            : "Review the generated template, then approve it to render video."
+            : "Check the content and scenes Kyron built, after QA's fixes, then approve to render the video."
         }
         eyebrow={
           <Link
@@ -128,7 +128,7 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
             Back to the plan
           </Link>
         }
-        title={`Review: ${workspace.name || "Untitled draft"}`}
+        title={`Check: ${workspace.name || "Untitled draft"}`}
       />
       <CourseStepBar
         steps={courseSteps({ draftStatus: polling.state.draft?.status ?? null, lessonRun: lesson?.run ?? null, workspace })}
@@ -189,7 +189,7 @@ function ReviewBody({
     return (
       <InlineNotice tone="error">
         {polling.phase === "generation_error"
-          ? `Kyron could not generate the template.${polling.draft?.statusMessage ? ` ${polling.draft.statusMessage}` : ""}`
+          ? `Kyron could not build the course.${polling.draft?.statusMessage ? ` ${polling.draft.statusMessage}` : ""}`
           : (polling.errorMessage ?? "The Kyron draft could not be reached.")}{" "}
         <button className="font-medium underline underline-offset-4" onClick={onCheckDraft} type="button">
           Check again
@@ -199,11 +199,11 @@ function ReviewBody({
   }
 
   if (!generated && !lesson) {
-    return <Loading label="Kyron is generating the template. This page updates on its own." />;
+    return <Loading label="Kyron is building the course. This page updates on its own." />;
   }
 
   if (!lesson || !report) {
-    return <Loading label="Kyron finished. Waiting for QA to start checking the template…" />;
+    return <Loading label="Kyron finished. Waiting for QA to start checking the content and scenes…" />;
   }
 
   return (
@@ -216,7 +216,7 @@ function ReviewBody({
           <TemplateContent detail={lesson} topics={report.topics} />
         </>
       ) : lesson.pendingStepCount > 0 ? (
-        <Loading label="QA is reading the template from Kyron…" />
+        <Loading label="QA is reading the course from Kyron…" />
       ) : (
         <StoppedRun detail={lesson} onRerun={onRerun} />
       )}
@@ -224,10 +224,8 @@ function ReviewBody({
   );
 }
 
-// The run ended before it could read the template (for example Kyron was not
-// connected): say why and offer a fresh check.
-// The CPE or Stevens format, applied in Kyron before QA read the template:
-// say what is in the template under review, or why the format is missing.
+// The CPE or Stevens format, applied in Kyron before QA read the course: say
+// what is in the course under review, or why the format is missing.
 function VideoFormatNotice({
   detail,
   onRerun,
@@ -247,7 +245,7 @@ function VideoFormatNotice({
   if (result.status === "applied" || result.status === "already_applied") {
     return (
       <InlineNotice tone="info">
-        {label} video format: the template&apos;s page is the background of every scene, with an opening page before
+        {label} video format: the template&apos;s background page is behind every scene, with an opening page before
         the Introduction and a closing page after the Conclusion. They are drawn into the videos when you approve.
       </InlineNotice>
     );
@@ -292,6 +290,8 @@ function VideoFormatNotice({
   );
 }
 
+// The run ended before it could read the course (for example Kyron was not
+// connected): say why and offer a fresh check.
 function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun: (runId: string) => Promise<void> }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -312,7 +312,7 @@ function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun:
   return (
     <InlineNotice tone="error">
       <span className="grid gap-2">
-        <span>QA could not read the template: {detail.run.stageMessage}</span>
+        <span>QA could not read the course: {detail.run.stageMessage}</span>
         {error ? <span>{error}</span> : null}
         <span>
           <Button disabled={working} onClick={() => void rerun()} size="sm" type="button" variant="outline">

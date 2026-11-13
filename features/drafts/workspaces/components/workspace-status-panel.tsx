@@ -196,7 +196,7 @@ function SubmittedDraftStatus({
           <h2 className="text-lg font-bold">
             {(pollingState.phase === "generating" ? buildHeading(draft) : null) ??
               (pollingState.phase === "generation_error" && videoOnlyFailure(draft?.generation?.check ?? null)
-                ? "Template built; Kyron's videos failed"
+                ? "Course built; Kyron's videos failed"
                 : statusHeading(pollingState.phase))}
           </h2>
           <p className="max-h-40 overflow-y-auto text-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
@@ -220,7 +220,7 @@ function SubmittedDraftStatus({
                   className={buttonVariants({ className: "min-h-10" })}
                   href={`/drafts/${workspace.id}/review`}
                 >
-                  Review template and approve
+                  Check content and scenes
                 </Link>
               ) : null}
               <a

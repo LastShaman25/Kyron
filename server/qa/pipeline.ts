@@ -457,7 +457,7 @@ function requestRenderApproval(run: StoredQaRun): StoredQaRun {
       },
     },
     "info",
-    "QA finished its checks and fixes. The template is ready for review; video rendering waits for a person's approval.",
+    "QA finished its checks and fixes. The content and scenes are ready for your check; video rendering waits for a person's approval.",
   );
 }
 
@@ -469,7 +469,7 @@ function markRenderingOff(run: StoredQaRun, supportsVideo: boolean): StoredQaRun
   return appendEvent(
     { ...run, renderApproval: { ...run.renderApproval, renderingOff: true } },
     "info",
-    "The template is approved, but video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.",
+    "The content and scenes are approved, but video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.",
   );
 }
 

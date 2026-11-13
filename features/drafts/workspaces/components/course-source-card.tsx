@@ -81,8 +81,8 @@ export function CourseSourceCard({
             value={sourceText}
           />
           <span className="text-xs text-muted-foreground">
-            The prompt and files steer the plan in step 2. Kyron then generates
-            the template from that plan and the attached file.
+            The prompt and files steer the plan in step 2. Kyron then builds
+            the course from that plan and the attached file.
           </span>
         </label>
 

@@ -78,7 +78,7 @@ export function describeFormatResult(result: QaVideoFormatResult): { level: "inf
     case "applied":
       return {
         level: "info",
-        message: `Applied the ${label} video format: the template background on every scene, an opening page and a closing page.`,
+        message: `Applied the ${label} video format: the template's background page behind every scene, an opening page and a closing page.`,
       };
     case "already_applied":
       return { level: "info", message: `The ${label} video format was already applied.` };

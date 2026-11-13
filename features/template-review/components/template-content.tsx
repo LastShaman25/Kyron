@@ -5,17 +5,18 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { assetAnchor, type ReportTopic } from "@/features/template-review/report";
 import type { QaActivity, QaRunDetailResponse } from "@/types/api";
 
-// The generated template as QA last checked it, grouped by topic: every
-// asset's scenes (title, on-screen text, narration) and questions.
+// The course as QA last checked it, grouped by topic: every asset's scenes
+// (setup, title, on-screen text, narration) and questions.
 export function TemplateContent({ detail, topics }: { detail: QaRunDetailResponse; topics: ReportTopic[] }) {
   const activities = new Map((detail.snapshot?.activities ?? []).map((activity) => [activity.id, activity]));
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Template</CardTitle>
+        <CardTitle>Content and scenes</CardTitle>
         <CardDescription>
-          The lesson Kyron generated, after QA&apos;s fixes. This is what the videos will narrate and show.
+          Every scene as Kyron built it, after QA&apos;s fixes: its setup (layout, avatar, picture), on-screen text and
+          narration, and each question. This is what the videos will show and narrate.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-6">

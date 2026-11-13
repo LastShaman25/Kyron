@@ -30,7 +30,7 @@ import {
 } from "@/features/drafts/workspaces/api";
 import { WorkspaceQaPanel } from "@/features/qa/components/workspace-qa-panel";
 import { CourseStepBar } from "@/features/template-review/components/course-step-bar";
-import { courseSteps } from "@/features/template-review/steps";
+import { courseSteps, type StepLessonRun } from "@/features/template-review/steps";
 import {
   sameQaSetupValues,
   setupChanges,
@@ -58,6 +58,9 @@ export function WorkspaceEditor({
   const handleQaSetupValues = useCallback((next: QaSetupValues) => {
     setQaValues((current) => (sameQaSetupValues(current, next) ? current : next));
   }, []);
+  // The lesson check, from the quality checks panel, for the step bar
+  // (undefined until the panel has loaded the checks).
+  const [lessonRun, setLessonRun] = useState<StepLessonRun | null | undefined>(undefined);
   const [includeInCalibration, setIncludeInCalibration] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [regenerationDialog, setRegenerationDialog] = useState(false);
@@ -382,7 +385,7 @@ export function WorkspaceEditor({
       />
 
       <CourseStepBar
-        steps={courseSteps({ draftStatus: polling.state.draft?.status ?? null, lessonRun: undefined, workspace })}
+        steps={courseSteps({ draftStatus: polling.state.draft?.status ?? null, lessonRun, workspace })}
       />
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_316px]">
@@ -432,6 +435,7 @@ export function WorkspaceEditor({
             generated={polling.state.phase === "complete"}
             onApplyBusyChange={handleApplyBusyChange}
             onCheckDraft={polling.checkNow}
+            onLessonRunChange={setLessonRun}
             onQaSetupValues={handleQaSetupValues}
             onSetupSettled={refreshAfterQa}
             refreshKey={qaRefreshKey}

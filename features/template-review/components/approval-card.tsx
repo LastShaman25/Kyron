@@ -10,7 +10,7 @@ import { approveQaRender } from "@/features/qa/api";
 import { formatDateTime, messageFromError } from "@/features/qa/labels";
 import type { QaRunDetailResponse } from "@/types/api";
 
-// Step 4 → 5: the person who reviewed the template lets rendering start.
+// Step 4 → 5: the person who checked the content and scenes lets rendering start.
 export function ApprovalCard({
   detail,
   flaggedCount,
@@ -33,14 +33,15 @@ export function ApprovalCard({
           Approve and render
         </CardTitle>
         <CardDescription>
-          Video is rendered only after you approve the template. Rendering uses Kyron credits.
+          Video is rendered only after you approve the content and scenes. Rendering uses Kyron credits.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3 text-sm">
         {detail.pendingStepCount > 0 && approval?.status !== "approved" ? (
           <p className="flex items-center gap-2 text-muted-foreground" role="status">
             <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-            QA is checking and fixing the template ({run.stageMessage}). The approval opens when it finishes.
+            QA is checking and fixing the content and scene setup ({run.stageMessage}). The approval opens when it
+            finishes.
           </p>
         ) : approval?.status === "pending" ? (
           <ApproveControl flaggedCount={flaggedCount} onChanged={onChanged} runId={run.id} />
@@ -86,11 +87,11 @@ function ApproveControl({
   return (
     <div className="grid gap-3">
       <p>
-        QA finished checking and fixing the template.{" "}
+        QA finished checking and fixing the content and scenes.{" "}
         {flaggedCount > 0
           ? `${flaggedCount} item(s) are flagged for your review in the report below.`
           : "Nothing is flagged for review."}{" "}
-        Read the template and the report, then approve it.
+        Check the content, the scenes and the report, then approve.
       </p>
       {error ? <InlineNotice tone="error">{error}</InlineNotice> : null}
       {confirming ? (
@@ -112,7 +113,7 @@ function ApproveControl({
       ) : (
         <Button className="w-fit" onClick={() => setConfirming(true)} type="button">
           <CheckCircle2 aria-hidden="true" />
-          Approve template and render video
+          Approve and render video
         </Button>
       )}
     </div>
@@ -188,8 +189,8 @@ function RenderFailed({ detail, onRerun }: { detail: QaRunDetailResponse; onReru
         <span>{run.media?.message ?? run.stageMessage}</span>
         <span>
           {run.media?.status === "failed" ? "Check the video in Kyron Studio first. " : ""}
-          Running QA again checks the template (a few model calls; QA may fix content in Kyron) and waits for a new
-          approval before rendering. Each render re-renders every video in the lesson.
+          Running QA again checks the content and scenes (a few model calls; QA may fix content in Kyron) and waits
+          for a new approval before rendering. Each render re-renders every video in the lesson.
         </span>
         {error ? <span>{error}</span> : null}
         <span className="flex flex-wrap gap-2">

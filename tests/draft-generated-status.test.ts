@@ -10,7 +10,7 @@ describe("a template QA already checked", () => {
   it("stays generated when a later video render turns Kyron's draft status to error or started", () => {
     expect(keepGeneratedStatus(draft("error", "Could not start avatar video generation for scene 611410"), true)).toMatchObject({
       status: "done",
-      statusMessage: "Template generated. Kyron reports: Could not start avatar video generation for scene 611410",
+      statusMessage: "Course built. Kyron reports: Could not start avatar video generation for scene 611410",
     });
     expect(keepGeneratedStatus(draft("started"), true)).toMatchObject({ status: "done", statusMessage: "" });
   });

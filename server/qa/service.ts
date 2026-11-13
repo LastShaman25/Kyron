@@ -561,7 +561,7 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
   }
 
   if (!awaitsApproval(run)) {
-    throw new QaConflictError("This template is not waiting for approval.");
+    throw new QaConflictError("This course is not waiting for approval.");
   }
 
   if (run.workspaceId && (await getLatestWorkspaceRun(run.workspaceId, "lesson"))?.id !== run.id) {
@@ -607,7 +607,7 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
 
   await updateRunOrThrow(runId, (fresh) => {
     if (!awaitsApproval(fresh) || fresh.renderApproval?.snapshotId !== run.renderApproval?.snapshotId || !fresh.renderApproval) {
-      throw new QaConflictError("This template is not waiting for approval.");
+      throw new QaConflictError("This course is not waiting for approval.");
     }
 
     const approved: StoredQaRun = {
@@ -630,15 +630,15 @@ export async function approveRender(runId: string, user: CurrentUser): Promise<Q
       next,
       "info",
       source.supportsVideo
-        ? `${user.name} approved the template; requested video rendering (up to ${fresh.renderApproval.rendersAllowed} renders).`
-        : `${user.name} approved the template; video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.`,
+        ? `${user.name} approved the content and scenes; requested video rendering (up to ${fresh.renderApproval.rendersAllowed} renders).`
+        : `${user.name} approved the content and scenes; video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.`,
     );
   });
 
   await logEvent({
     category: "qa",
     event: "qa.render.approved",
-    message: `${user.name} approved the template for video rendering${source.supportsVideo ? "" : " (rendering is turned off)"}.`,
+    message: `${user.name} approved the content and scenes for video rendering${source.supportsVideo ? "" : " (rendering is turned off)"}.`,
     actorId: user.id,
     actorRole: user.role,
     qaRunId: run.id,

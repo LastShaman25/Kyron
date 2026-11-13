@@ -227,7 +227,7 @@ export function computeOutcome(
 
     return {
       stage: "awaiting_approval",
-      message: `QA finished checking and fixing the template.${flagged > 0 ? ` ${flagged} item(s) are flagged for human review.` : ""} Review it and approve it to start video rendering.`,
+      message: `QA finished checking and fixing the content and scenes.${flagged > 0 ? ` ${flagged} item(s) are flagged for human review.` : ""} Check them and approve to start video rendering.`,
     };
   }
 
@@ -242,7 +242,7 @@ export function computeOutcome(
   return run.renderApproval?.status === "approved" && run.renderApproval.renderingOff
     ? {
         ...outcome,
-        message: `${outcome.message} Template approved by ${run.renderApproval.decidedBy ?? "a person"}; video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.`,
+        message: `${outcome.message} Content and scenes approved by ${run.renderApproval.decidedBy ?? "a person"}; video rendering is turned off (QA_KYRON_VIDEO), so no video was requested.`,
       }
     : outcome;
 }

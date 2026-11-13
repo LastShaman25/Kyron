@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-// The workspace owner (or the admin) approves the reviewed template so video
+// The workspace owner (or the admin) approves the checked content and scenes so video
 // rendering can start. Rendering uses Kyron credits.
 export async function POST(request: NextRequest, context: QaRouteContext<{ id: string }>) {
   if (!hasSameOrigin(request)) {
@@ -27,6 +27,6 @@ export async function POST(request: NextRequest, context: QaRouteContext<{ id: s
   try {
     return qaJson((await approveRender(id, await getCurrentUser())) satisfies QaRunDetailResponse);
   } catch (error) {
-    return qaErrorResponse(error, "Template approval failed");
+    return qaErrorResponse(error, "Approval failed");
   }
 }

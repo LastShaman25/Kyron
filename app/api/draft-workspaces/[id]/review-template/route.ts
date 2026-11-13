@@ -46,8 +46,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     return internalErrorResponse(error, {
-      context: "Template review start failed",
-      fallbackMessage: "The template review could not start.",
+      context: "Content and scenes check start failed",
+      fallbackMessage: "The QA check could not start.",
       retryable: true,
     });
   }

@@ -43,9 +43,9 @@ export function KyronBuildReport({
         ) : null}
         {videosOnly ? (
           <p>
-            Kyron built the template, but its own video render failed for {failed.length}{" "}
-            {failed.length === 1 ? "activity" : "activities"}. QA checks the content next; you review and approve the
-            template, and the videos are rendered at the end.
+            Kyron built the course, but its own video render failed for {failed.length}{" "}
+            {failed.length === 1 ? "activity" : "activities"}. QA checks the content and scene setup next; then you
+            check them and approve. The videos are rendered at the end.
           </p>
         ) : failed.length > 0 && check ? (
           <p className="font-medium">
@@ -99,7 +99,7 @@ function ReviewTemplateButton({ onStarted, workspaceId }: { onStarted: () => voi
       await reviewKyronTemplate(workspaceId);
       onStarted();
     } catch (startError) {
-      setError(startError instanceof Error ? startError.message : "The template review could not start.");
+      setError(startError instanceof Error ? startError.message : "The QA check could not start.");
     } finally {
       setStarting(false);
     }
@@ -110,7 +110,7 @@ function ReviewTemplateButton({ onStarted, workspaceId }: { onStarted: () => voi
       <div>
         <Button disabled={starting} onClick={() => void handleClick()} size="sm" type="button" variant="outline">
           {starting ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : null}
-          Review the template
+          Check content and scenes
         </Button>
       </div>
       {error ? <p className="text-xs">{error}</p> : null}

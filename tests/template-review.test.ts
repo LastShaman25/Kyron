@@ -223,16 +223,57 @@ describe("course steps", () => {
   >;
   const states = (input: Parameters<typeof courseSteps>[0]) => courseSteps(input).map((step) => step.state);
 
-  it("walks upload → plan → template → review → video", () => {
+  const pendingApproval = { status: "pending", requestedAt: "", snapshotId: "s", decidedBy: null, decidedAt: null, rendersAllowed: 2 } as const;
+
+  it("walks upload → plan → build and QA check → check content and scenes → video", () => {
     expect(states({ draftStatus: null, lessonRun: null, workspace: { ...workspace, sourceText: "", kyronDraftId: null } })).toEqual([
       "current", "upcoming", "upcoming", "upcoming", "upcoming",
     ]);
     expect(states({ draftStatus: "started", lessonRun: null, workspace })).toEqual([
       "done", "done", "current", "upcoming", "upcoming",
     ]);
-    expect(states({ draftStatus: "done", lessonRun: { stage: "awaiting_approval", renderApproval: null, media: null }, workspace })).toEqual([
+    expect(states({ draftStatus: "done", lessonRun: { stage: "awaiting_approval", renderApproval: pendingApproval, media: null }, workspace })).toEqual([
       "done", "done", "done", "current", "upcoming",
     ]);
+  });
+
+  it("counts QA's check of the content and scene setup as part of step 3", () => {
+    const checking = courseSteps({ draftStatus: "done", lessonRun: { stage: "checking", renderApproval: null, media: null }, workspace });
+
+    expect(checking.map((step) => step.state)).toEqual(["done", "done", "current", "upcoming", "upcoming"]);
+    expect(checking[2]).toMatchObject({ label: "Build & QA check", detail: "QA is checking the content and scene setup" });
+    expect(checking[3]).toMatchObject({ label: "Check content & scenes", detail: "Check each scene, then approve" });
+
+    const waiting = courseSteps({ draftStatus: "done", lessonRun: null, workspace });
+
+    expect(waiting[2]).toMatchObject({ state: "current", detail: "Waiting for QA to start" });
+  });
+
+  it("opens step 4 once QA has finished and the approval is open", () => {
+    const steps = courseSteps({ draftStatus: "done", lessonRun: { stage: "escalated", renderApproval: pendingApproval, media: null }, workspace });
+
+    expect(steps[2]).toMatchObject({ state: "done", detail: "QA checked the content and scenes" });
+    expect(steps[3]).toMatchObject({ state: "current", detail: "Ready: check the content and scenes" });
+  });
+
+  it("marks step 3 when QA stops before the approval", () => {
+    const steps = courseSteps({ draftStatus: "done", lessonRun: { stage: "blocked", renderApproval: null, media: null }, workspace });
+
+    expect(steps.map((step) => step.state)).toEqual(["done", "done", "attention", "upcoming", "upcoming"]);
+    expect(steps[2].detail).toBe("QA stopped; see the review page");
+  });
+
+  it("keeps step 3 at Kyron when Kyron could not build the course", () => {
+    const steps = courseSteps({ draftStatus: "error", lessonRun: null, workspace });
+
+    expect(steps[2]).toMatchObject({ state: "attention", detail: "Kyron could not build it" });
+  });
+
+  it("points to the review page while the plan page has not loaded the check yet", () => {
+    const steps = courseSteps({ draftStatus: "done", lessonRun: undefined, workspace });
+
+    expect(steps.map((step) => step.state)).toEqual(["done", "done", "done", "current", "upcoming"]);
+    expect(steps[3].detail).toBe("Open the review page");
   });
 
   it("shows rendering as needing attention when it is turned off after approval", () => {

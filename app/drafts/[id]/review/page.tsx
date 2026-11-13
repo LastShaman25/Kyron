@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { TemplateReviewPage } from "@/features/template-review/components/template-review-page";
 
 export const metadata: Metadata = {
-  title: "Review template",
+  title: "Check content and scenes",
 };
 
 type ReviewPageProps = {

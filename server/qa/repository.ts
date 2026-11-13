@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { jsonWithoutNul } from "@/lib/nul-characters";
 import { getDatabase } from "@/server/db/client";
 import { pageOffset, type PageRequest, type PageResult } from "@/server/http/pagination";
 import type {
@@ -73,7 +74,7 @@ export async function saveLesson(lesson: QaLesson): Promise<QaLesson> {
       ${lesson.kyronLessonId},
       ${lesson.domain},
       ${lesson.ownerId},
-      ${JSON.stringify(lesson)}::JSONB
+      ${jsonWithoutNul(lesson)}::JSONB
     )
     ON CONFLICT (id) DO UPDATE SET
       kyron_draft_id = EXCLUDED.kyron_draft_id,
@@ -137,7 +138,7 @@ export async function updateLesson(
 export async function saveSnapshot(snapshot: QaLessonSnapshot): Promise<QaLessonSnapshot> {
   await getDatabase()`
     INSERT INTO qa_snapshots (id, lesson_id, data)
-    VALUES (${snapshot.id}, ${snapshot.lessonId}, ${JSON.stringify(snapshot)}::JSONB)
+    VALUES (${snapshot.id}, ${snapshot.lessonId}, ${jsonWithoutNul(snapshot)}::JSONB)
     ON CONFLICT (id) DO NOTHING
   `;
 
@@ -166,7 +167,7 @@ export async function saveRun(run: StoredQaRun): Promise<StoredQaRun> {
       ${run.stage},
       ${run.ownerId},
       ${run.pendingSteps.length > 0},
-      ${JSON.stringify(withoutLease(run))}::JSONB
+      ${jsonWithoutNul(withoutLease(run))}::JSONB
     )
   `;
 
@@ -266,7 +267,7 @@ export async function updateRun(
     const written = (await sql`
       UPDATE qa_runs
       SET
-        data = ${JSON.stringify(withoutLease(updated))}::JSONB,
+        data = ${jsonWithoutNul(withoutLease(updated))}::JSONB,
         stage = ${updated.stage},
         has_pending_steps = ${updated.pendingSteps.length > 0},
         lease_token = ${updated.lease?.token ?? null},
@@ -381,8 +382,8 @@ export async function insertContentVersion(
           ${id}, ${version.lessonId}, ${version.target}, COALESCE(MAX(version_number), 0) + 1,
           ${version.parentVersionId}, ${version.status}, ${version.source}, ${version.author},
           ${version.model}, ${version.runId}, ${version.workspaceId}, ${version.kyronDraftId},
-          ${version.contentHash}, ${version.summary}, ${JSON.stringify(version.changes)}::JSONB,
-          ${JSON.stringify(version.content)}::JSONB
+          ${version.contentHash}, ${version.summary}, ${jsonWithoutNul(version.changes)}::JSONB,
+          ${jsonWithoutNul(version.content)}::JSONB
         FROM qa_content_versions
         WHERE lesson_id = ${version.lessonId} AND target = ${version.target}
         RETURNING version_number, created_at

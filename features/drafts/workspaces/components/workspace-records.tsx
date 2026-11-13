@@ -163,14 +163,12 @@ function RecordActions({
   ) {
     return (
       <div className="flex flex-wrap justify-end gap-1.5">
-        {status === "attention" ? (
-          <Link
-            className={buttonVariants({ size: "sm", variant: "outline" })}
-            href={`/drafts/${workspace.id}`}
-          >
-            View details
-          </Link>
-        ) : null}
+        <Link
+          className={buttonVariants({ size: "sm", variant: "outline" })}
+          href={`/drafts/${workspace.id}`}
+        >
+          View details
+        </Link>
         <Button
           nativeButton={false}
           render={

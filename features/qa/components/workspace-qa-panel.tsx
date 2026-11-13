@@ -19,6 +19,7 @@ import { SeverityBadge, StageBadge } from "@/features/qa/components/qa-badges";
 import { canApplySuggestion, findingOutcome } from "@/features/qa/finding-outcome";
 import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
 import { ACTIVE_STAGES, messageFromError } from "@/features/qa/labels";
+import type { StepLessonRun } from "@/features/template-review/steps";
 import { qaSetupValues, type QaSetupValues } from "@/lib/course-setup-changes";
 import type { DraftWorkspace, QaFinding, QaRunDetailResponse, QaWorkspaceQaResponse } from "@/types/api";
 
@@ -37,6 +38,7 @@ export function WorkspaceQaPanel({
   generated = false,
   onApplyBusyChange,
   onCheckDraft,
+  onLessonRunChange,
   onQaSetupValues,
   onSetupSettled,
   refreshKey,
@@ -54,6 +56,8 @@ export function WorkspaceQaPanel({
   generated?: boolean;
   // Re-syncs the draft with Kyron, which starts the lesson check if it was missed.
   onCheckDraft?: () => void;
+  // The lesson check once loaded (null: none yet), for the course steps.
+  onLessonRunChange?: (run: StepLessonRun | null) => void;
   // The values the QA agent last wrote to the setup, so the plan can tell
   // its fixes from a person's edits.
   onQaSetupValues?: (values: QaSetupValues) => void;
@@ -69,6 +73,14 @@ export function WorkspaceQaPanel({
     onQaSetupValues?.(qaSetupValues(versions));
   });
   const checkDraft = useEffectEvent(() => onCheckDraft?.());
+  const lessonRun = state.status === "ready" ? (state.qa.lesson?.run ?? null) : undefined;
+  const reportLessonRun = useEffectEvent((run: StepLessonRun | null) => onLessonRunChange?.(run));
+
+  useEffect(() => {
+    if (lessonRun !== undefined) {
+      reportLessonRun(lessonRun);
+    }
+  }, [lessonRun]);
 
   useEffect(() => {
     if (setupVersions) {

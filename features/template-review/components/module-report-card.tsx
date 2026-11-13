@@ -29,7 +29,7 @@ export function ModuleReportCard({ previewUrl, report }: { previewUrl: string | 
 
 function AssetCoverage({ previewUrl, report }: { previewUrl: string | null; report: ModuleReport }) {
   if (report.topics.length === 0) {
-    return <p className="text-sm text-muted-foreground">The template has no assets yet.</p>;
+    return <p className="text-sm text-muted-foreground">The course has no assets yet.</p>;
   }
 
   return (

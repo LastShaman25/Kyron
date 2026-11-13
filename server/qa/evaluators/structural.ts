@@ -130,7 +130,7 @@ export async function evaluateStructure({
         // blocking setup problem goes straight to the person's review.
         ...(problem.severity === "major"
           ? {
-              escalationReason: `${problem.label}: ${problem.message} Fix it in Kyron Studio, or approve the template anyway.`,
+              escalationReason: `${problem.label}: ${problem.message} Fix it in Kyron Studio, or approve anyway.`,
             }
           : {}),
       })),

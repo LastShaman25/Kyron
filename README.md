@@ -6,13 +6,16 @@ course drafts.
 ## Current workflow
 
 ```text
-1. Upload & prompt  – upload the source file (a PDF or PPTX also goes to Kyron) and write the generation prompt
-2. Plan             – AI drafts the outcome, audience, title, description, asset type and length
-                      (Brief / Normal / Detailed); review and edit, then create the Kyron draft
-3. Template (Kyron) – Kyron generates the lesson; QA checks it and applies its fixes automatically
-4. Review & approve – /drafts/[id]/review shows the template by topic and the module report;
-                      approve it to start rendering (uses Kyron credits)
-5. Video            – Kyron renders; QA checks the narration
+1. Upload & prompt        – upload the source file (a PDF or PPTX also goes to Kyron) and write the generation prompt
+2. Plan                   – AI drafts the outcome, audience, title, description, asset type and length
+                            (Brief / Normal / Detailed); review and edit, then create the Kyron draft
+3. Build & QA check       – Kyron builds the course; the CPE or Stevens template is applied; QA checks the
+                            content and scene setup and applies its fixes automatically
+4. Check content & scenes – /drafts/[id]/review shows every scene (setup, on-screen text, narration) by topic
+                            and the module report; approve to start rendering (uses Kyron credits)
+5. Render video           – Kyron renders; QA checks the narration
+
+"Template" means only the CPE or Stevens pages (background, opening, closing); Kyron's output is "the course".
 ```
 
 Length targets per content type (minutes), checked by QA:

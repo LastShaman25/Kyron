@@ -12,5 +12,5 @@ export function keepGeneratedStatus(draft: Draft, templateChecked: boolean): Dra
 
   const reported = draft.statusMessage.trim();
 
-  return { ...draft, status: "done", statusMessage: reported ? `Template generated. Kyron reports: ${reported}` : "" };
+  return { ...draft, status: "done", statusMessage: reported ? `Course built. Kyron reports: ${reported}` : "" };
 }

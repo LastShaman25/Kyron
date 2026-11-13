@@ -12,6 +12,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 
+import { withoutNulCharacters } from "@/lib/nul-characters";
 import type {
   KyronMcpCapabilityManifest,
   KyronMcpContentItem,
@@ -181,7 +182,8 @@ export function summarizeToolResult(
 }
 
 // Kyron returns data either as structured content or as JSON text. Tool
-// errors, such as "Access forbidden", become a KyronMcpError.
+// errors, such as "Access forbidden", become a KyronMcpError. NUL characters
+// are dropped from every text, since the database cannot store them.
 export function readToolResultData(name: string, result: CallToolResult): unknown {
   const text = (result.content ?? []).find((item) => item.type === "text")?.text ?? "";
 
@@ -190,11 +192,11 @@ export function readToolResultData(name: string, result: CallToolResult): unknow
   }
 
   if (result.structuredContent) {
-    return result.structuredContent;
+    return withoutNulCharacters(result.structuredContent);
   }
 
   try {
-    return JSON.parse(text);
+    return withoutNulCharacters(JSON.parse(text) as unknown);
   } catch {
     throw new KyronMcpError("KYRON_INVALID_RESPONSE", `Kyron ${name} returned unreadable output.`);
   }

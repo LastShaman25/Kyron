@@ -204,7 +204,7 @@ export async function reviewKyronBuildForCurrentUser(workspaceId: string): Promi
     throw new BuildNotReviewableError(
       check.collectionStatus !== "done"
         ? "Kyron is still building this draft. Try again when it finishes."
-        : "Kyron did not generate every scene, so the template is incomplete. Open the failed activities in Kyron Studio.",
+        : "Kyron did not generate every scene, so the course is incomplete. Open the failed activities in Kyron Studio.",
     );
   }
 
