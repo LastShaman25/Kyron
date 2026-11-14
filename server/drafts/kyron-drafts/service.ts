@@ -27,8 +27,11 @@ import type {
   PageRequest,
   PageResult,
 } from "@/server/http/pagination";
-import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
-import { getCurrentUser } from "@/server/identity/current-user";
+import {
+  findWorkspaceOwnerByKyronDraftId,
+  getDraftWorkspaceById,
+} from "@/server/drafts/workspaces/repository";
+import { type CurrentUser, getCurrentUser } from "@/server/identity/current-user";
 import {
   createKyronLessonCollection,
   getKyronLessonCollection,
@@ -59,12 +62,35 @@ export async function createDraftWithRequiredPersistence(
   return draft;
 }
 
-export async function syncDraft(id: number): Promise<Draft> {
+export class DraftNotFoundError extends Error {
+  constructor(message = "This draft was not found.") {
+    super(message);
+    this.name = "DraftNotFoundError";
+  }
+}
+
+// A draft's status for the person it belongs to: their saved draft, or the
+// draft of one of their workspaces. Anyone else's (or an id the app does not
+// know) is not found, and Kyron is not asked, so nobody can pull another
+// person's draft into their own list or start its QA check.
+export async function syncCurrentUserDraft(id: number): Promise<Draft> {
+  const user = await getCurrentUser();
+  const [saved] = await listDraftsByIds(user.id, [id]);
+  const owned = saved !== undefined || (await findWorkspaceOwnerByKyronDraftId(id))?.ownerId === user.id;
+
+  if (!owned) {
+    throw new DraftNotFoundError();
+  }
+
+  return syncDraft(id, user);
+}
+
+async function syncDraft(id: number, user: CurrentUser): Promise<Draft> {
   try {
     const reported = toDraft(await getKyronLessonCollection(id));
     const draft = await withGeneratedStatus(reported);
 
-    await persistDraft(draft);
+    await persistDraft(draft, user);
 
     if (reported.status === "done") {
       await notifyQaOfCompletedDraft(draft);
@@ -74,12 +100,12 @@ export async function syncDraft(id: number): Promise<Draft> {
   } catch (error) {
     if (error instanceof KyronClientError) {
       if (error.code === "KYRON_NOT_FOUND") {
-        await persistAvailability(id, "unavailable");
+        await persistAvailability(id, "unavailable", user);
       } else if (
         error.retryable ||
         error.code === "KYRON_INVALID_RESPONSE"
       ) {
-        await persistAvailability(id, "unknown");
+        await persistAvailability(id, "unknown", user);
       }
     }
 
@@ -210,7 +236,7 @@ export async function reviewKyronBuildForCurrentUser(workspaceId: string): Promi
 
   await queueQaForCompletedDraft({ id: workspace.kyronDraftId });
 
-  return syncDraft(workspace.kyronDraftId);
+  return syncDraft(workspace.kyronDraftId, user);
 }
 
 // Adds how the build is going to a draft Kyron is still building or that
@@ -287,7 +313,7 @@ export async function syncCurrentUserDrafts(
   const user = await getCurrentUser();
   const drafts = await listDraftsForSynchronization(user.id, false);
 
-  await syncDraftRecords(drafts);
+  await syncDraftRecords(drafts, user);
 
   return listDraftsByUser(user.id, page);
 }
@@ -298,12 +324,12 @@ export async function syncCurrentUserGeneratingDrafts(
   const user = await getCurrentUser();
   const drafts = await listDraftsForSynchronization(user.id, true);
 
-  await syncDraftRecords(drafts);
+  await syncDraftRecords(drafts, user);
 
   return listDraftsByUser(user.id, page);
 }
 
-async function syncDraftRecords(drafts: StoredDraft[]): Promise<void> {
+async function syncDraftRecords(drafts: StoredDraft[], user: CurrentUser): Promise<void> {
   for (
     let index = 0;
     index < drafts.length;
@@ -311,7 +337,7 @@ async function syncDraftRecords(drafts: StoredDraft[]): Promise<void> {
   ) {
     const batch = drafts.slice(index, index + DRAFT_SYNC_CONCURRENCY);
     const results = await Promise.allSettled(
-      batch.map((draft) => syncDraft(draft.id)),
+      batch.map((draft) => syncDraft(draft.id, user)),
     );
 
     for (const result of results) {
@@ -350,9 +376,9 @@ async function requestDraftCreation(
   return toDraft(collection);
 }
 
-async function persistDraft(draft: Draft): Promise<void> {
+async function persistDraft(draft: Draft, user: CurrentUser): Promise<void> {
   try {
-    await saveDraft(draft, await getCurrentUser());
+    await saveDraft(draft, user);
   } catch (error) {
     console.error("Draft persistence failed.", {
       draftId: draft.id,
@@ -377,10 +403,9 @@ async function notifyQaOfCompletedDraft(draft: { id: number }): Promise<void> {
 async function persistAvailability(
   draftId: number,
   availability: "unavailable" | "unknown",
+  user: CurrentUser,
 ): Promise<void> {
   try {
-    const user = await getCurrentUser();
-
     if (availability === "unavailable") {
       await markDraftUnavailable(draftId, user.id);
     } else {

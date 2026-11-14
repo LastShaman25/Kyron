@@ -16,6 +16,17 @@ describe("which routes need sign-in", () => {
     }
   });
 
+  it("protects the Accounts page and its API routes", () => {
+    for (const path of [
+      "/accounts",
+      "/api/accounts",
+      "/api/accounts/x",
+      "/api/accounts/access-developer/code",
+    ]) {
+      expect(requiresSignIn(path), path).toBe(true);
+    }
+  });
+
   it("leaves the Cron route to its own secret", () => {
     expect(requiresSignIn("/api/qa/driver")).toBe(false);
     expect(requiresSignIn("/api/qa/driver/")).toBe(false);
@@ -28,6 +39,8 @@ describe("which routes need sign-in", () => {
       "/sign-in",
       "/api/auth/access-code",
       "/api/auth/sign-out",
+      // Must stay reachable after a session ends, to clear the cookie.
+      "/api/auth/end-session",
       "/oauth/kyron-client.json",
     ]) {
       expect(requiresSignIn(path), path).toBe(false);

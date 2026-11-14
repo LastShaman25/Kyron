@@ -9,6 +9,7 @@ const PROTECTED_PREFIXES = [
   "/kyron",
   "/qa",
   "/logs",
+  "/accounts",
   "/api/qa",
   "/api/batches",
   "/api/production",
@@ -21,6 +22,7 @@ const PROTECTED_PREFIXES = [
   "/api/kyron-content",
   "/api/source-files",
   "/api/uploads",
+  "/api/accounts",
 ];
 
 // Authenticated by CRON_SECRET in the route itself, not by a user session.

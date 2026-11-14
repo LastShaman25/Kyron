@@ -5,22 +5,35 @@ import type { AccessRole } from "@/types/api";
 export const SESSION_COOKIE_NAME = "cpe_session";
 export const SESSION_LIFETIME_SECONDS = 12 * 60 * 60;
 
+// Pages send an ended session here: it clears the cookie and shows the
+// sign-in page with a note, instead of bouncing between pages.
+export const END_SESSION_PATH = "/api/auth/end-session";
+
 export type SessionClaims = {
   sub: string;
+  // Informational: each request takes the role from the account.
   role: AccessRole;
+  // The account's session version when the cookie was issued. A new code or
+  // disabling the account raises the version, which ends older sessions.
+  ver: number;
   iat: number;
   exp: number;
 };
 
 export async function createSessionToken(
-  { sub, role }: Pick<SessionClaims, "sub" | "role">,
+  { sub, role, ver }: Pick<SessionClaims, "sub" | "role" | "ver">,
   secret: string,
   now = Date.now(),
 ): Promise<string> {
+  if (!isSessionVersion(ver)) {
+    throw new Error("A session version must be a whole number of at least 1.");
+  }
+
   const issuedAt = Math.floor(now / 1000);
   const claims = {
     sub,
     role,
+    ver,
     iat: issuedAt,
     exp: issuedAt + SESSION_LIFETIME_SECONDS,
   } satisfies SessionClaims;
@@ -113,9 +126,18 @@ function parseClaims(bytes: Uint8Array | null): SessionClaims | null {
       typeof value.iat === "number" &&
       typeof value.exp === "number"
     ) {
+      // Cookies issued before session versions existed carry no "ver"; they
+      // match the first version, so nobody is signed out by the change.
+      const ver = "ver" in value ? value.ver : 1;
+
+      if (!isSessionVersion(ver)) {
+        return null;
+      }
+
       return {
         sub: value.sub,
         role: value.role,
+        ver,
         iat: value.iat,
         exp: value.exp,
       };
@@ -125,6 +147,10 @@ function parseClaims(bytes: Uint8Array | null): SessionClaims | null {
   }
 
   return null;
+}
+
+function isSessionVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {

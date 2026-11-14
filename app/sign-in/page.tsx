@@ -2,11 +2,11 @@ import { AccessCodeSignInForm } from "@/features/auth/components/access-code-sig
 import { safeRedirectPath } from "@/lib/safe-redirect";
 
 type SignInPageProps = {
-  searchParams: Promise<{ redirect_url?: string | string[] }>;
+  searchParams: Promise<{ redirect_url?: string | string[]; ended?: string | string[] }>;
 };
 
 export default async function SignInPage({ searchParams }: SignInPageProps) {
-  const { redirect_url: redirectUrl } = await searchParams;
+  const { redirect_url: redirectUrl, ended } = await searchParams;
 
   return (
     <main className="grid min-h-screen place-items-center bg-background px-4 py-12">
@@ -21,7 +21,10 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
           </div>
         </div>
 
-        <AccessCodeSignInForm redirectTo={safeRedirectPath(redirectUrl)} />
+        <AccessCodeSignInForm
+          redirectTo={safeRedirectPath(redirectUrl)}
+          sessionEnded={ended === "1"}
+        />
       </div>
     </main>
   );

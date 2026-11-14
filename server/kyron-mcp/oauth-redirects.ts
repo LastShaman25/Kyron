@@ -6,6 +6,7 @@ import {
   AuthenticationRequiredError,
   ForbiddenError,
 } from "@/server/identity/current-user";
+import { END_SESSION_PATH } from "@/server/identity/session-token";
 
 import { KyronMcpError } from "./errors";
 import { PENDING_AUTHORIZATION_COOKIE_PATH } from "./service";
@@ -35,7 +36,7 @@ export function redirectForOAuthError(
   context: string,
 ): NextResponse {
   if (error instanceof AuthenticationRequiredError) {
-    return NextResponse.redirect(new URL("/sign-in", request.url));
+    return NextResponse.redirect(new URL(END_SESSION_PATH, request.url));
   }
 
   if (error instanceof ForbiddenError) {

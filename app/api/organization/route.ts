@@ -4,6 +4,7 @@ import {
   kyronErrorResponse,
   noStoreHeaders,
 } from "@/server/http/api-response";
+import { getCurrentUser } from "@/server/identity/current-user";
 import {
   getCurrentKyronOrganization,
 } from "@/server/kyron/client";
@@ -16,6 +17,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    // A signed-out, ended or disabled session is refused (401).
+    await getCurrentUser();
     const organization = await getCurrentKyronOrganization();
     const response = {
       organization: {

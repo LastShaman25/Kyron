@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { hashAccountCode, normalizeAccountCode } from "@/server/accounts/codes";
+import {
+  signInBuiltIn,
+  signInWithCodeHash,
+} from "@/server/accounts/repository";
+import type { SessionAccount } from "@/server/accounts/types";
 import { getAccessCodes } from "@/server/env";
 import {
+  internalErrorResponse,
   noStoreHeaders,
   rateLimitedErrorResponse,
   requestErrorResponse,
@@ -27,6 +34,16 @@ export const dynamic = "force-dynamic";
 
 const MAX_CODE_LENGTH = 200;
 
+type SignInMethod = "env_admin" | "env_developer" | "account";
+
+const METHOD_LABELS: Record<SignInMethod, string> = {
+  env_admin: "the admin access code",
+  env_developer: "the shared developer access code",
+  account: "their account code",
+};
+
+// The code itself is never logged, stored or returned: env codes are compared
+// in memory, and account codes are looked up by their hash.
 export async function POST(request: NextRequest) {
   if (!hasSameOrigin(request)) {
     return requestErrorResponse("Request origin is not allowed.", 403);
@@ -56,15 +73,30 @@ export async function POST(request: NextRequest) {
     return requestErrorResponse("Enter an access code.");
   }
 
-  const role = resolveAccessCode(code, getAccessCodes());
+  let signIn: { account: SessionAccount | null; method: SignInMethod };
 
-  if (!role) {
+  try {
+    signIn = await findAccount(code);
+  } catch (error) {
+    return internalErrorResponse(error, {
+      context: "Access-code sign-in failed",
+      fallbackMessage: "Sign-in failed. Try again.",
+      retryable: true,
+    });
+  }
+
+  const { account, method } = signIn;
+
+  if (!account) {
     signInAttemptLimiter.recordFailure(attemptKey);
     await logEvent({
       category: "auth",
       event: "auth.sign_in.rejected",
       level: "warn",
-      message: "Access-code sign-in rejected: the code did not match.",
+      message:
+        method === "env_developer"
+          ? "Access-code sign-in rejected: the shared developer code is turned off because CPE Test is disabled."
+          : "Access-code sign-in rejected: the code did not match.",
       data: { attemptKey },
     });
 
@@ -73,23 +105,22 @@ export async function POST(request: NextRequest) {
 
   signInAttemptLimiter.reset(attemptKey);
 
-  const identity = ACCESS_IDENTITIES[role];
-
   await logEvent({
     category: "auth",
     event: "auth.sign_in",
-    message: `${identity.name} signed in with the ${role} access code.`,
-    actorId: identity.id,
-    actorRole: role,
+    message: `${account.name} signed in with ${METHOD_LABELS[method]}.`,
+    actorId: account.id,
+    actorRole: account.role,
+    data: { method },
   });
 
   const token = await createSessionToken(
-    { sub: identity.id, role },
+    { sub: account.id, role: account.role, ver: account.sessionVersion },
     getSessionSecret(),
   );
   const response = NextResponse.json(
     {
-      user: { name: identity.name, role },
+      user: { name: account.name, role: account.role },
     } satisfies AccessCodeSignInResponse,
     { headers: noStoreHeaders },
   );
@@ -101,6 +132,29 @@ export async function POST(request: NextRequest) {
   );
 
   return response;
+}
+
+// The env admin code signs in as CPE Admin; the env developer code as CPE
+// Test unless that account is disabled. Any other code is looked up among
+// active accounts, ignoring case, spaces and dashes.
+async function findAccount(
+  code: string,
+): Promise<{ account: SessionAccount | null; method: SignInMethod }> {
+  const role = resolveAccessCode(code, getAccessCodes());
+
+  if (role) {
+    return {
+      account: await signInBuiltIn(ACCESS_IDENTITIES[role]),
+      method: role === "admin" ? "env_admin" : "env_developer",
+    };
+  }
+
+  const normalized = normalizeAccountCode(code);
+
+  return {
+    account: normalized ? await signInWithCodeHash(hashAccountCode(normalized)) : null,
+    method: "account",
+  };
 }
 
 async function readAccessCode(request: NextRequest): Promise<string | null> {

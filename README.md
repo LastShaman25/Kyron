@@ -60,15 +60,35 @@ Files linked to active workspaces cannot be deleted.
 5. Run `npm run db:migrate`.
 6. Run `npm run dev`.
 
-### Sign-in
+### Sign-in and accounts
 
-The app accepts two preset codes, `ACCESS_CODE_ADMIN` and
-`ACCESS_CODE_DEVELOPER`; a signed cookie (`SESSION_SECRET`) keeps the session.
-The two codes must differ; there is no length rule, so short codes also work on
-the deployed site during internal development. A real user sign-in replaces
-the codes before delivery. The admin can manage the Kyron connection. The
-developer uses the product as a normal user. Each code has its own drafts,
-sources, and batches. There is no other sign-in (Clerk was removed).
+Everyone signs in with an access code; a signed cookie (`SESSION_SECRET`) keeps
+the session for up to 12 hours. Each account has its own drafts, sources and
+batches. There is no other sign-in (Clerk was removed).
+
+- **Accounts** (`/accounts`, admin only): the admin adds an account for each
+  person (name, optional email, role Admin or Developer). Its code is
+  generated (`XXXX-XXXX-XXXX`) or typed (at least 8 letters or numbers, not one
+  of the env codes). The code is shown once, with a ready-to-send invitation;
+  only its hash is stored. Codes ignore case, spaces and dashes. To give a code
+  again, use **New code**. **New code** and **Disable** sign the person out at
+  their next page or request; name, email and role changes apply at once.
+- **Built-in accounts:** "CPE Admin" signs in with `ACCESS_CODE_ADMIN` and is
+  always an active admin, so that code is always a way back in. Keep it long
+  and hard to guess: it can't be disabled. "CPE Test" signs in with
+  `ACCESS_CODE_DEVELOPER`, which is optional. Once everyone has their own
+  account, disable CPE Test or leave the variable unset to turn the shared
+  code off. When both env codes are set they must differ. Drafts made before
+  accounts stay with CPE Admin or CPE Test.
+- **Migrations `131`–`133`** add the accounts table and the two built-in
+  accounts. Until they run, both env codes keep working and the Accounts page
+  asks you to run `npm run db:migrate`.
+- **Invitations** point at the Vercel production address
+  (`VERCEL_PROJECT_PRODUCTION_URL`) when it is set, otherwise at the app's own
+  address; the page warns when that is localhost.
+- Only the admin manages accounts and the Kyron connection; a developer uses
+  the product as a normal user. Account changes are logged under **Logs →
+  Events** (category `auth`); codes and emails never are.
 
 ### Kyron MCP connection (development)
 
@@ -148,7 +168,8 @@ On Vercel, `vercel.json` runs the same tick every minute as a Cron job
 need a Vercel Pro plan; Hobby allows one run a day.
 
 The QA, content-version, log, production-job, defect and Kyron sign-in tables,
-Kyron build checks and the video format are migrations `100`–`130`. On a database shared with
+Kyron build checks and the video format are migrations `100`–`130`; accounts
+are `131`–`133`. On a database shared with
 other branches, apply only those files instead of `npm run db:migrate`, which
 re-runs every migration:
 
@@ -166,12 +187,15 @@ The app is entirely Next.js (App Router pages, Route Handlers and `proxy.ts`);
    skips new files), then check that `git status --short` lists nothing new.
    The deploy needs files that start untracked, such as `vercel.json`,
    `app/oauth/` and new migrations.
-1. **Sign-in codes:** set two different codes, one for the admin and one
-   shared by staff. Any length is accepted during internal development.
+1. **Sign-in codes:** set `ACCESS_CODE_ADMIN` to a long code that is hard to
+   guess: it signs in as CPE Admin, which can't be disabled. The shared staff
+   code `ACCESS_CODE_DEVELOPER` (CPE Test) is optional once everyone has their
+   own account on the Accounts page; when set, it must differ from the admin
+   code.
 2. **Environment variables:** add to the Vercel project for **Production
    only** (untick Preview and Development, which Vercel's form selects by
    default; otherwise a local pull would bring the production database and
-   codes onto your machine) `ACCESS_CODE_ADMIN`, `ACCESS_CODE_DEVELOPER`, `SESSION_SECRET`,
+   codes onto your machine) `ACCESS_CODE_ADMIN`, `ACCESS_CODE_DEVELOPER` (optional), `SESSION_SECRET`,
    `DATABASE_URL` (the production database, step 3), `TOKEN_ENCRYPTION_KEY`,
    `CRON_SECRET`, `KYRON_API_KEY`, `KYRON_API_BASE_URL`, `QA_*`, `OPENAI_*`
    and `AI_GATEWAY_API_KEY`. Check the AI Gateway key still has budget (AI
@@ -233,6 +257,8 @@ Known gaps:
 ## Main routes
 
 - `/sign-in`: access-code sign-in
+- `/accounts`: admin only; add accounts, give out codes, edit, disable and
+  enable them
 - `/qa`: QA agent checks, production jobs (`/qa/production`), escalations (course setups and pasted lessons), defects (`/qa/defects`) and rubrics;
   each run's QA record is `/qa/runs/[id]`
 - `/kyron`: admin Kyron MCP connection, course content and QA revisions (`/kyron/content`), and the tool catalog (`/kyron/tools`)

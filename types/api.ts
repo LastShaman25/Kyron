@@ -457,6 +457,8 @@ export type KyronAssetFolderResponse = {
 
 export type AccessRole = "admin" | "developer";
 
+export type AccountStatus = "active" | "disabled";
+
 export type UserRole = AccessRole | "user";
 
 export type WorkspaceAccount = { name: string; role: AccessRole };
@@ -470,6 +472,62 @@ export type AccessCodeSignInResponse = {
     name: string;
     role: AccessRole;
   };
+};
+
+// How an account signs in: the built-ins use the env codes; other accounts
+// use the code the admin gave them. "none" means no code works for it now.
+export type AccountSignInMethod = "env_admin" | "env_developer" | "account" | "none";
+
+// An account on the Accounts page. Codes and their hashes are never included.
+export type AccountItem = {
+  id: string;
+  name: string;
+  email: string | null;
+  role: AccessRole;
+  status: AccountStatus;
+  builtIn: boolean;
+  signInMethod: AccountSignInMethod;
+  codeSetAt: string | null;
+  lastSignInAt: string | null;
+  createdAt: string;
+  isSelf: boolean;
+};
+
+export type AccountListResponse = {
+  accounts: AccountItem[];
+  // The site address put in invitations.
+  invitationSiteUrl: string;
+};
+
+// Without a code, one is generated.
+export type CreateAccountRequest = {
+  name: string;
+  email?: string | null;
+  role: AccessRole;
+  code?: string;
+};
+
+// Fields left out stay as they are; an empty or null email clears it.
+export type UpdateAccountRequest = {
+  name?: string;
+  email?: string | null;
+  role?: AccessRole;
+  status?: AccountStatus;
+};
+
+export type AccountResponse = {
+  account: AccountItem;
+};
+
+export type NewAccountCodeRequest = {
+  code?: string;
+};
+
+// The only response that carries a code. It is shown once and never stored.
+export type AccountCodeResponse = {
+  account: AccountItem;
+  code: string;
+  signInUrl: string;
 };
 
 export type KyronMcpConnectionStatus =

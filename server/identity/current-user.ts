@@ -1,12 +1,20 @@
 import "server-only";
 
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { cache } from "react";
 
+import { findSessionAccount } from "@/server/accounts/repository";
+import type { SessionAccount } from "@/server/accounts/types";
 import type { UserRole, WorkspaceAccount } from "@/types/api";
 
-import { ACCESS_IDENTITIES } from "./access-codes";
 import { getSessionSecret } from "./auth-config";
-import { SESSION_COOKIE_NAME, verifySessionToken } from "./session-token";
+import {
+  END_SESSION_PATH,
+  SESSION_COOKIE_NAME,
+  type SessionClaims,
+  verifySessionToken,
+} from "./session-token";
 
 export type CurrentUser = {
   id: string;
@@ -14,6 +22,18 @@ export type CurrentUser = {
   email: string;
   role: UserRole;
 };
+
+// Why a cookie no longer signs anyone in.
+export type SessionEndReason =
+  | "invalid_token"
+  | "account_missing"
+  | "account_disabled"
+  | "version_changed";
+
+export type SessionState =
+  | { status: "signed_out" }
+  | { status: "ended"; reason: SessionEndReason; accountId: string | null }
+  | { status: "active"; user: CurrentUser };
 
 export class AuthenticationRequiredError extends Error {
   constructor() {
@@ -30,13 +50,13 @@ export class ForbiddenError extends Error {
 }
 
 export async function getCurrentUser(): Promise<CurrentUser> {
-  const user = await findAccessCodeUser();
+  const state = await readSessionState();
 
-  if (!user) {
+  if (state.status !== "active") {
     throw new AuthenticationRequiredError();
   }
 
-  return user;
+  return { ...state.user };
 }
 
 export async function requireCurrentUserRole(
@@ -51,29 +71,88 @@ export async function requireCurrentUserRole(
   return user;
 }
 
-export async function getWorkspaceAccount(): Promise<WorkspaceAccount | null> {
-  const user = await findAccessCodeUser();
+// For pages: an ended session goes to the end-session route, which clears
+// the cookie and shows the sign-in page, instead of an error page.
+export async function getPageUser(): Promise<CurrentUser> {
+  const state = await readSessionState();
 
-  if (!user || user.role === "user") {
+  if (state.status !== "active") {
+    redirect(END_SESSION_PATH);
+  }
+
+  return { ...state.user };
+}
+
+export async function getWorkspaceAccount(): Promise<WorkspaceAccount | null> {
+  const state = await readSessionState();
+
+  if (state.status !== "active" || state.user.role === "user") {
     return null;
   }
 
-  return { name: user.name, role: user.role };
+  return { name: state.user.name, role: state.user.role };
 }
 
-async function findAccessCodeUser(): Promise<CurrentUser | null> {
+// Throws on database errors: an outage must not look like a signed-out user.
+export async function getSessionState(): Promise<SessionState> {
+  return readSessionState();
+}
+
+// The session holds only who signed in and the account's session version.
+// Name, email, role and status come from the account on each request, so a
+// role change applies at once and a disabled account or new code ends older
+// sessions. React's cache keeps it to one lookup per page render.
+const readSessionState = cache(async (): Promise<SessionState> => {
   const token = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
 
   if (!token) {
-    return null;
+    return { status: "signed_out" };
   }
 
   const claims = await verifySessionToken(token, getSessionSecret());
-  const identity = claims ? ACCESS_IDENTITIES[claims.role] : null;
 
-  if (!identity || identity.id !== claims?.sub) {
+  if (!claims) {
+    return { status: "ended", reason: "invalid_token", accountId: null };
+  }
+
+  const account = await findSessionAccount(claims.sub);
+  const user = sessionUserFromAccount(claims, account);
+
+  if (user) {
+    return { status: "active", user };
+  }
+
+  return {
+    status: "ended",
+    reason: !account
+      ? "account_missing"
+      : account.status !== "active"
+        ? "account_disabled"
+        : "version_changed",
+    accountId: claims.sub,
+  };
+});
+
+// The signed-in user, or null when the account no longer accepts this
+// session: missing, disabled, or its session version has moved on.
+export function sessionUserFromAccount(
+  claims: Pick<SessionClaims, "sub" | "ver">,
+  account: SessionAccount | null,
+): CurrentUser | null {
+  if (
+    !account ||
+    account.id !== claims.sub ||
+    account.status !== "active" ||
+    account.sessionVersion !== claims.ver
+  ) {
     return null;
   }
 
-  return { ...identity };
+  return {
+    id: account.id,
+    name: account.name,
+    // Drafts store the creator's email in NOT NULL columns.
+    email: account.email ?? "",
+    role: account.role,
+  };
 }

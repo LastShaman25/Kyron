@@ -3,9 +3,10 @@ import { NextResponse } from "next/server";
 import {
   kyronErrorResponse,
   noStoreHeaders,
+  notFoundErrorResponse,
   requestErrorResponse,
 } from "@/server/http/api-response";
-import { syncDraft } from "@/server/drafts/kyron-drafts/service";
+import { DraftNotFoundError, syncCurrentUserDraft } from "@/server/drafts/kyron-drafts/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,12 +31,16 @@ export async function GET(
   }
 
   try {
-    const draft = await syncDraft(Number(rawId));
+    const draft = await syncCurrentUserDraft(Number(rawId));
 
     return NextResponse.json(draft, {
       headers: noStoreHeaders,
     });
   } catch (error) {
+    if (error instanceof DraftNotFoundError) {
+      return notFoundErrorResponse(error.message);
+    }
+
     return kyronErrorResponse(error, {
       context: "Kyron draft status request failed",
       fallbackMessage: "The Kyron draft status could not be loaded.",

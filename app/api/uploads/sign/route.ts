@@ -8,6 +8,7 @@ import {
   requestErrorResponse,
   validationErrorResponse,
 } from "@/server/http/api-response";
+import { getCurrentUser } from "@/server/identity/current-user";
 import { createKyronFile } from "@/server/kyron/client";
 import {
   MAX_UPLOAD_SIZE_BYTES,
@@ -139,6 +140,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    // A signed-out, ended or disabled session is refused (401).
+    await getCurrentUser();
     const result = await createKyronFile({
       blob: {
         filename: parsedRequest.data.filename,

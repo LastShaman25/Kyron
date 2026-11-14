@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { getAppBaseUrl, getKyronMcpEnv } from "@/server/env";
+import { getAppBaseUrl, getInvitationSiteUrl, getKyronMcpEnv } from "@/server/env";
 
 const ENV_NAMES = ["APP_BASE_URL", "VERCEL_PROJECT_PRODUCTION_URL", "KYRON_OAUTH_CLIENT_ID", "VERCEL"] as const;
 
@@ -69,6 +69,16 @@ describe("app address and Kyron client file", () => {
       KYRON_OAUTH_CLIENT_ID: "https://courses.stevens.edu/oauth/kyron-client.json",
       KYRON_OAUTH_REDIRECT_URI: "https://courses.stevens.edu/api/kyron-mcp/oauth/callback",
     });
+  });
+
+  it("points invitations at the production site, even when made on localhost", () => {
+    process.env.APP_BASE_URL = "http://localhost:3000";
+
+    expect(getInvitationSiteUrl()).toBe("http://localhost:3000");
+
+    process.env.VERCEL_PROJECT_PRODUCTION_URL = "kyron-neon.vercel.app";
+
+    expect(getInvitationSiteUrl()).toBe("https://kyron-neon.vercel.app");
   });
 
   it("has no client ID on plain localhost without a hosted file", () => {

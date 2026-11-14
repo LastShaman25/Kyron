@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { QaRunPage } from "@/features/qa/components/qa-run-page";
-import { getCurrentUser } from "@/server/identity/current-user";
+import { getPageUser } from "@/server/identity/current-user";
 
 export const metadata: Metadata = {
   title: "QA run — CPE Course Studio",
@@ -19,7 +19,7 @@ export default async function RunPage({ params }: RunPageProps) {
     notFound();
   }
 
-  const user = await getCurrentUser();
+  const user = await getPageUser();
 
   return <QaRunPage isAdmin={user.role === "admin"} runId={id} />;
 }

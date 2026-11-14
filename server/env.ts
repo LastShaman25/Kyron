@@ -89,11 +89,13 @@ export function getOpenAIEnv(): OpenAIEnv {
   return cachedOpenAIEnv;
 }
 
+// ACCESS_CODE_ADMIN is required. ACCESS_CODE_DEVELOPER is optional: when it
+// is unset, the shared CPE Test code no longer signs anyone in.
 export function getAccessCodes(): AccessCodes {
   const admin = readRequiredSecret("ACCESS_CODE_ADMIN");
-  const developer = readRequiredSecret("ACCESS_CODE_DEVELOPER");
+  const developer = readOptionalSecret("ACCESS_CODE_DEVELOPER");
 
-  if (admin === developer) {
+  if (developer !== null && admin === developer) {
     throw new Error(
       "ACCESS_CODE_ADMIN and ACCESS_CODE_DEVELOPER must be different.",
     );
@@ -144,6 +146,15 @@ export function getAppBaseUrl(): string {
   const value = configured || (vercelDomain ? `https://${vercelDomain}` : "http://localhost:3000");
 
   return value.replace(/\/+$/, "");
+}
+
+// The address put in invitations: Vercel's production domain when it is
+// known, so an invitation made on localhost still points at the deployed
+// site; otherwise the address the app runs at.
+export function getInvitationSiteUrl(): string {
+  const vercelDomain = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+
+  return (vercelDomain ? `https://${vercelDomain}` : getAppBaseUrl()).replace(/\/+$/, "");
 }
 
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);

@@ -6,6 +6,7 @@ import {
   requestErrorResponse,
   validationErrorResponse,
 } from "@/server/http/api-response";
+import { getCurrentUser } from "@/server/identity/current-user";
 import {
   createKyronAssetFolder,
   listKyronAssetFolders,
@@ -28,6 +29,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    // A signed-out, ended or disabled session is refused (401).
+    await getCurrentUser();
     const result = await listKyronAssetFolders({
       parent_id: query.parentId,
       page: query.page,
@@ -64,6 +67,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    // A signed-out, ended or disabled session is refused (401).
+    await getCurrentUser();
     const folder = await createKyronAssetFolder({
       name: parsed.input.name,
       parent_id: parsed.input.parentId,

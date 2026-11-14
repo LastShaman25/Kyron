@@ -11,6 +11,7 @@ import {
   Plus,
   ScrollText,
   ShieldCheck,
+  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -331,6 +332,14 @@ function PrimaryNavigationLinks({ pathname }: { pathname: string }) {
           label="Kyron"
         />
       ) : null}
+      {account.role === "admin" ? (
+        <NavigationLink
+          active={pathname.startsWith("/accounts")}
+          href="/accounts"
+          icon={Users}
+          label="Accounts"
+        />
+      ) : null}
     </>
   );
 }
@@ -366,6 +375,10 @@ function NavigationLink({
 function getPageLabel(pathname: string): string {
   if (pathname.startsWith("/kyron")) {
     return "Kyron";
+  }
+
+  if (pathname.startsWith("/accounts")) {
+    return "Accounts";
   }
 
   if (pathname.startsWith("/qa")) {

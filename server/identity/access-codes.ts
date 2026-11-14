@@ -11,7 +11,9 @@ export type AccessIdentity = {
   role: AccessRole;
 };
 
-export type AccessCodes = Record<AccessRole, string>;
+// The env codes for the two built-in accounts. The developer code is
+// optional: once everyone has their own account it can be left unset.
+export type AccessCodes = { admin: string; developer: string | null };
 
 export const ACCESS_IDENTITIES = {
   admin: {
@@ -37,7 +39,13 @@ export function resolveAccessCode(
 
   // Compare against every role so timing does not reveal which code matched.
   for (const role of ["admin", "developer"] as const) {
-    if (timingSafeEqual(submitted, digest(codes[role])) && match === null) {
+    const expected = codes[role];
+
+    if (expected === null) {
+      continue;
+    }
+
+    if (timingSafeEqual(submitted, digest(expected)) && match === null) {
       match = role;
     }
   }

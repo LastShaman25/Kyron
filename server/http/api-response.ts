@@ -137,6 +137,14 @@ export function internalErrorResponse(
     retryable?: boolean;
   },
 ) {
+  // A signed-out or ended session, or a role that may not do this, is not an
+  // internal error.
+  const identityResponse = identityErrorResponse(error);
+
+  if (identityResponse) {
+    return identityResponse;
+  }
+
   const requestId = randomUUID();
 
   console.error(context, {
@@ -178,6 +186,12 @@ export function kyronErrorResponse(
     fallbackMessage: string;
   },
 ) {
+  const identityResponse = identityErrorResponse(error);
+
+  if (identityResponse) {
+    return identityResponse;
+  }
+
   const requestId = randomUUID();
   const normalized =
     error instanceof KyronClientError
