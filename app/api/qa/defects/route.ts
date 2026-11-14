@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { TEAM_REVIEWER_ROLES } from "@/lib/roles";
 import { requestErrorResponse } from "@/server/http/api-response";
 import { hasSameOrigin } from "@/server/http/request-origin";
 import { requireCurrentUserRole } from "@/server/identity/current-user";
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await requireCurrentUserRole("admin", "developer");
+    await requireCurrentUserRole(...TEAM_REVIEWER_ROLES);
 
     return qaJson({ defects: await listDefects() } satisfies QaDefectListResponse);
   } catch (error) {
@@ -26,7 +27,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const user = await requireCurrentUserRole("admin", "developer");
+    const user = await requireCurrentUserRole(...TEAM_REVIEWER_ROLES);
     const body = parseDefectRequest(await readJson(request));
 
     if (!body) {

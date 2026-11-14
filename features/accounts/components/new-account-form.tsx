@@ -16,12 +16,13 @@ import {
 } from "@/features/accounts/account-helpers";
 import { createAccount } from "@/features/accounts/api";
 import { AccountFields } from "@/features/accounts/components/account-fields";
+import { DEFAULT_NEW_ACCOUNT_ROLE } from "@/lib/roles";
 import type { AccountCodeResponse } from "@/types/api";
 
 const EMPTY_FIELDS: NewAccountFields = {
   name: "",
   email: "",
-  role: "developer",
+  role: DEFAULT_NEW_ACCOUNT_ROLE,
   codeMode: "generate",
   code: "",
 };

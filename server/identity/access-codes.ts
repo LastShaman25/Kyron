@@ -2,13 +2,13 @@ import "server-only";
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-import type { AccessRole } from "@/types/api";
+import type { BuiltInRole } from "@/types/api";
 
 export type AccessIdentity = {
   id: string;
   name: string;
   email: string;
-  role: AccessRole;
+  role: BuiltInRole;
 };
 
 // The env codes for the two built-in accounts. The developer code is
@@ -28,14 +28,14 @@ export const ACCESS_IDENTITIES = {
     email: "developer@cpe.localhost",
     role: "developer",
   },
-} as const satisfies Record<AccessRole, AccessIdentity>;
+} as const satisfies Record<BuiltInRole, AccessIdentity>;
 
 export function resolveAccessCode(
   code: string,
   codes: AccessCodes,
-): AccessRole | null {
+): BuiltInRole | null {
   const submitted = digest(code.trim());
-  let match: AccessRole | null = null;
+  let match: BuiltInRole | null = null;
 
   // Compare against every role so timing does not reveal which code matched.
   for (const role of ["admin", "developer"] as const) {

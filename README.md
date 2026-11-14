@@ -67,7 +67,8 @@ the session for up to 12 hours. Each account has its own drafts, sources and
 batches. There is no other sign-in (Clerk was removed).
 
 - **Accounts** (`/accounts`, admin only): the admin adds an account for each
-  person (name, optional email, role Admin or Developer). Its code is
+  person (name, optional email, role User, Developer or Admin; new accounts
+  start as User). Its code is
   generated (`XXXX-XXXX-XXXX`) or typed (at least 8 letters or numbers, not one
   of the env codes). The code is shown once, with a ready-to-send invitation;
   only its hash is stored. Codes ignore case, spaces and dashes. To give a code
@@ -80,14 +81,23 @@ batches. There is no other sign-in (Clerk was removed).
   account, disable CPE Test or leave the variable unset to turn the shared
   code off. When both env codes are set they must differ. Drafts made before
   accounts stay with CPE Admin or CPE Test.
+- **Roles** (rules in `lib/roles.ts`):
+
+  | Role      | Opens                                                                                   |
+  | --------- | --------------------------------------------------------------------------------------- |
+  | User      | Drafts, Source Library, Batch drafts, QA agent (Checks, Production, Defects, Rubrics)   |
+  | Developer | Everything a User opens, plus **Logs**                                                  |
+  | Admin     | Everything, plus Kyron, Accounts, QA escalations, rubric approval, log purge and prices  |
+
+  Users and developers see the whole team's QA checks, defects and render jobs.
 - **Migrations `131`–`133`** add the accounts table and the two built-in
-  accounts. Until they run, both env codes keep working and the Accounts page
-  asks you to run `npm run db:migrate`.
+  accounts; **`134`** adds the User role. Until they run, both env codes keep
+  working and the Accounts page asks you to run `npm run db:migrate`.
 - **Invitations** point at the Vercel production address
   (`VERCEL_PROJECT_PRODUCTION_URL`) when it is set, otherwise at the app's own
   address; the page warns when that is localhost.
-- Only the admin manages accounts and the Kyron connection; a developer uses
-  the product as a normal user. Account changes are logged under **Logs →
+- Only the admin manages accounts and the Kyron connection. Account changes
+  are logged under **Logs →
   Events** (category `auth`); codes and emails never are.
 
 ### Kyron MCP connection (development)
@@ -169,7 +179,7 @@ need a Vercel Pro plan; Hobby allows one run a day.
 
 The QA, content-version, log, production-job, defect and Kyron sign-in tables,
 Kyron build checks and the video format are migrations `100`–`130`; accounts
-are `131`–`133`. On a database shared with
+are `131`–`134`. On a database shared with
 other branches, apply only those files instead of `npm run db:migrate`, which
 re-runs every migration:
 

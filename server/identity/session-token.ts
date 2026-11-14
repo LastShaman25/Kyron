@@ -1,5 +1,6 @@
 // Uses Web Crypto so proxy.ts and route handlers can share it.
 
+import { isAccessRole } from "@/lib/roles";
 import type { AccessRole } from "@/types/api";
 
 export const SESSION_COOKIE_NAME = "cpe_session";
@@ -122,7 +123,7 @@ function parseClaims(bytes: Uint8Array | null): SessionClaims | null {
       "iat" in value &&
       "exp" in value &&
       typeof value.sub === "string" &&
-      (value.role === "admin" || value.role === "developer") &&
+      isAccessRole(value.role) &&
       typeof value.iat === "number" &&
       typeof value.exp === "number"
     ) {

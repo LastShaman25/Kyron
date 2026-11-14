@@ -1,5 +1,6 @@
 import "server-only";
 
+import { canReviewTeamWork } from "@/lib/roles";
 import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { logEvent } from "@/server/logging/writer";
@@ -153,7 +154,7 @@ export async function courseBudgetShareUsed(workspaceId: string): Promise<number
 }
 
 export async function listProductionJobs(user: CurrentUser): Promise<ProductionJob[]> {
-  return listJobs(user.role === "admin" || user.role === "developer" ? undefined : user.id);
+  return listJobs(canReviewTeamWork(user.role) ? undefined : user.id);
 }
 
 // Where a course stands, from its durable records: the workspace, its Kyron

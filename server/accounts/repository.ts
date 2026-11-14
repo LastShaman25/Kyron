@@ -38,6 +38,7 @@ type AccountRow = SessionRow & {
 const UNDEFINED_TABLE = "42P01";
 const UNIQUE_VIOLATION = "23505";
 const CHECK_VIOLATION = "23514";
+const ROLE_CHECK_CONSTRAINT = "accounts_role_check";
 const CODE_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 // The accounts table is missing until `npm run db:migrate` runs.
@@ -51,6 +52,18 @@ export function isUniqueViolation(error: unknown): boolean {
 
 export function isCheckViolation(error: unknown): boolean {
   return postgresErrorCode(error) === CHECK_VIOLATION;
+}
+
+// The role rule before migration 134 allows only admin and developer, so a
+// User account fails here until the migration runs.
+export function isRoleCheckViolation(error: unknown): boolean {
+  return (
+    isCheckViolation(error) &&
+    typeof error === "object" &&
+    error !== null &&
+    "constraint" in error &&
+    error.constraint === ROLE_CHECK_CONSTRAINT
+  );
 }
 
 // The account behind a session. Before the migration (no table), or if a

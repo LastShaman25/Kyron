@@ -3,10 +3,9 @@
 import type { ReactNode } from "react";
 
 import { Input } from "@/components/ui/input";
-import { ROLE_LABELS, type AccountFormFields } from "@/features/accounts/account-helpers";
+import { type AccountFormFields } from "@/features/accounts/account-helpers";
+import { ACCESS_ROLES, ROLE_LABELS } from "@/lib/roles";
 import type { AccessRole } from "@/types/api";
-
-const ROLES: AccessRole[] = ["developer", "admin"];
 
 // Name, email and role, shared by the new-account and edit forms.
 export function AccountFields({
@@ -54,7 +53,7 @@ export function AccountFields({
           onChange={(event) => onChange({ ...fields, role: event.currentTarget.value as AccessRole })}
           value={fields.role}
         >
-          {ROLES.map((role) => (
+          {ACCESS_ROLES.map((role) => (
             <option key={role} value={role}>
               {ROLE_LABELS[role]}
             </option>

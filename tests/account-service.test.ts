@@ -7,7 +7,7 @@ const repo = vi.hoisted(() => {
     id: string;
     name: string;
     email: string | null;
-    role: "admin" | "developer";
+    role: "admin" | "developer" | "user";
     status: "active" | "disabled";
     sessionVersion: number;
     codeHash: string | null;
@@ -74,7 +74,7 @@ const repo = vi.hoisted(() => {
         id: string;
         name: string;
         email: string | null;
-        role: "admin" | "developer";
+        role: "admin" | "developer" | "user";
         codeHash: string;
         createdBy: string;
       }) => {
@@ -159,6 +159,7 @@ vi.mock("@/server/accounts/repository", async (importOriginal) => {
 
   return {
     isCheckViolation: actual.isCheckViolation,
+    isRoleCheckViolation: actual.isRoleCheckViolation,
     isUndefinedTable: actual.isUndefinedTable,
     isUniqueViolation: actual.isUniqueViolation,
     listAccounts: repo.listAccounts,
@@ -176,6 +177,7 @@ import {
   AccountRuleError,
   AccountsNotReadyError,
   createAccount,
+  USER_ROLE_NOT_READY_MESSAGE,
   issueNewAccountCode,
   listAccountItems,
   updateAccount,
@@ -201,6 +203,11 @@ const ada: CurrentUser = { id: adaId, name: "Ada Admin", email: "", role: "admin
 const uniqueViolation = () => Object.assign(new Error("duplicate key value"), { code: "23505" });
 const missingTable = Object.assign(new Error('relation "accounts" does not exist'), { code: "42P01" });
 const checkViolation = Object.assign(new Error("violates check constraint"), { code: "23514" });
+// What Postgres reports for a User account before migration 134.
+const roleCheckViolation = Object.assign(new Error('violates check constraint "accounts_role_check"'), {
+  code: "23514",
+  constraint: "accounts_role_check",
+});
 
 let issuedCodes: string[] = [];
 
@@ -367,6 +374,28 @@ describe("creating an account", () => {
       AccountsNotReadyError,
     );
   });
+
+  it("creates a User account and logs it as a user", async () => {
+    const result = remember(await createAccount({ name: "Uma User", email: null, role: "user", code: null }, ada));
+
+    expect(result.account).toMatchObject({ name: "Uma User", role: "user", status: "active", signInMethod: "account" });
+    expect(logs.logEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "auth.account.created",
+        message: 'Ada Admin created the account "Uma User" as a user.',
+        data: expect.objectContaining({ role: "user" }),
+      }),
+    );
+  });
+
+  it("asks for the migration when the table doesn't allow the User role yet", async () => {
+    repo.writeFailures.push(roleCheckViolation);
+
+    const attempt = createAccount({ name: "Uma User", email: null, role: "user", code: null }, ada);
+
+    await expect(attempt).rejects.toBeInstanceOf(AccountsNotReadyError);
+    await expect(attempt).rejects.toThrow(USER_ROLE_NOT_READY_MESSAGE);
+  });
 });
 
 describe("updating an account", () => {
@@ -403,6 +432,20 @@ describe("updating an account", () => {
     expect(logs.logEvent).toHaveBeenLastCalledWith(expect.objectContaining({ event: "auth.account.enabled" }));
   });
 
+  it("moves an account to the User role and back", async () => {
+    await expect(updateAccount(danaId, { role: "user" }, ada)).resolves.toMatchObject({ account: { role: "user" } });
+    expect(repo.rows.get(danaId)?.role).toBe("user");
+    // A role change takes effect on the next request; sessions don't end.
+    expect(repo.rows.get(danaId)?.sessionVersion).toBe(2);
+
+    await expect(updateAccount(danaId, { role: "developer" }, ada)).resolves.toMatchObject({
+      account: { role: "developer" },
+    });
+
+    repo.writeFailures.push(roleCheckViolation);
+    await expect(updateAccount(danaId, { role: "user" }, ada)).rejects.toThrow(USER_ROLE_NOT_READY_MESSAGE);
+  });
+
   it("writes and logs nothing when nothing changes", async () => {
     const { account } = await updateAccount(danaId, { name: "Dana Reviewer", role: "developer" }, ada);
 
@@ -434,6 +477,9 @@ describe("updating an account", () => {
 
   it("keeps CPE Test a developer, but lets it be renamed and disabled", async () => {
     await expect(updateAccount("access-developer", { role: "admin" }, ada)).rejects.toThrow(
+      "The built-in developer account is always a developer.",
+    );
+    await expect(updateAccount("access-developer", { role: "user" }, ada)).rejects.toThrow(
       "The built-in developer account is always a developer.",
     );
     await expect(updateAccount("access-developer", { name: "Shared login", status: "disabled" }, builtInAdmin)).resolves.toMatchObject({

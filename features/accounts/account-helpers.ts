@@ -8,10 +8,7 @@ import type {
 // Pure helpers for the Accounts page: labels, the actions each account
 // allows, and the invitation text. The server enforces the same rules.
 
-export const ROLE_LABELS: Record<AccessRole, string> = {
-  admin: "Admin",
-  developer: "Developer",
-};
+export { ROLE_LABELS } from "@/lib/roles";
 
 // tone is a Badge variant.
 export type AccountBadge = {

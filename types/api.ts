@@ -455,11 +455,16 @@ export type KyronAssetFolderResponse = {
   folder: KyronAssetFolderItem;
 };
 
-export type AccessRole = "admin" | "developer";
+// Admin; Developer; User (the same as Developer, without Logs). The rules are
+// in lib/roles.ts.
+export type AccessRole = "admin" | "developer" | "user";
+
+// The roles of the two built-in accounts, which sign in with the env codes.
+export type BuiltInRole = Extract<AccessRole, "admin" | "developer">;
 
 export type AccountStatus = "active" | "disabled";
 
-export type UserRole = AccessRole | "user";
+export type UserRole = AccessRole;
 
 export type WorkspaceAccount = { name: string; role: AccessRole };
 

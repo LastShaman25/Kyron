@@ -25,6 +25,7 @@ import {
   getAccount,
   insertAccount,
   isCheckViolation,
+  isRoleCheckViolation,
   isUndefinedTable,
   isUniqueViolation,
   listAccounts,
@@ -79,13 +80,17 @@ export class AccountCodeError extends Error {
   }
 }
 
-// The accounts table is missing until migrations 131-133 run (503).
+// The accounts table is missing until migrations 131-133 run, or the User
+// role until migration 134 runs (503).
 export class AccountsNotReadyError extends Error {
-  constructor() {
-    super("Accounts aren't set up yet. Run npm run db:migrate first.");
+  constructor(message = "Accounts aren't set up yet. Run npm run db:migrate first.") {
+    super(message);
     this.name = "AccountsNotReadyError";
   }
 }
+
+export const USER_ROLE_NOT_READY_MESSAGE =
+  "The User role needs the latest migration. Run npm run db:migrate first.";
 
 const BUILT_IN_ADMIN_ID = ACCESS_IDENTITIES.admin.id;
 const BUILT_IN_DEVELOPER_ID = ACCESS_IDENTITIES.developer.id;
@@ -349,6 +354,10 @@ async function withAccountsTable<T>(work: () => Promise<T>): Promise<T> {
       throw new AccountsNotReadyError();
     }
 
+    if (isRoleCheckViolation(error)) {
+      throw new AccountsNotReadyError(USER_ROLE_NOT_READY_MESSAGE);
+    }
+
     if (isCheckViolation(error)) {
       throw new AccountRuleError("That change isn't allowed for this account.");
     }
@@ -393,6 +402,12 @@ function signInMethodFor(record: AccountRecord): AccountSignInMethod {
   return record.hasCode ? "account" : "none";
 }
 
+const ROLE_WITH_ARTICLE: Record<AccessRole, string> = {
+  admin: "an admin",
+  developer: "a developer",
+  user: "a user",
+};
+
 function roleWithArticle(role: AccessRole): string {
-  return role === "admin" ? "an admin" : "a developer";
+  return ROLE_WITH_ARTICLE[role];
 }

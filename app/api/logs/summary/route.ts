@@ -1,3 +1,4 @@
+import { LOG_VIEWER_ROLES } from "@/lib/roles";
 import { requireCurrentUserRole } from "@/server/identity/current-user";
 import { logsErrorResponse, logsJson } from "@/server/logging/http";
 import { getLogSummary } from "@/server/logging/service";
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await requireCurrentUserRole("admin", "developer");
+    await requireCurrentUserRole(...LOG_VIEWER_ROLES);
 
     return logsJson((await getLogSummary()) satisfies LogSummaryResponse);
   } catch (error) {

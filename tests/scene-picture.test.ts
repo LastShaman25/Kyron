@@ -439,14 +439,16 @@ describe("the scene picture route", () => {
     expect(await response.json()).toMatchObject({ error: { message: "Kyron no longer has a picture for this scene." } });
   });
 
-  it("refuses another person's run, and a run with no approval copy yet", async () => {
+  it("shows a teammate's run to a User, and refuses a run with no approval copy yet", async () => {
     const run = await savedRun();
 
+    // Users see the team's QA like developers (lib/roles.ts); only Logs is closed to them.
     mocks.user = { id: "someone-else", name: "Other", email: "o@example.com", role: "user" };
 
-    expect((await getScenePictureRoute(request(scenePictureUrl(run.id, "504105", "610135")), context(run.id))).status).toBe(404);
+    expect((await getScenePictureRoute(request(scenePictureUrl(run.id, "504105", "610135")), context(run.id))).status).toBe(200);
 
     mocks.user = { id: "owner-1", name: "Tester", email: "t@example.com", role: "admin" };
+    mocks.reads.length = 0;
     store.reset();
 
     const waiting = await savedRun({ approval: false });

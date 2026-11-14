@@ -6,6 +6,7 @@ import {
   findWorkspaceOwnerByKyronDraftId,
   getDraftWorkspaceById,
 } from "@/server/drafts/workspaces/repository";
+import { canReviewTeamWork } from "@/lib/roles";
 import { paginationMeta, type PageRequest } from "@/server/http/pagination";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { readScenePicture, type ReviewPicture } from "@/server/kyron-content/scene-picture";
@@ -1131,9 +1132,9 @@ async function requireVisibleRun(runId: string, user: CurrentUser): Promise<Stor
   return run;
 }
 
-// Admins and developers review QA across the team; other users see their own.
+// Team reviewers (lib/roles.ts) see QA across the team; others see their own.
 function isTeamReviewer(user: CurrentUser): boolean {
-  return user.role === "admin" || user.role === "developer";
+  return canReviewTeamWork(user.role);
 }
 
 function domainMetrics(domain: QaDomain, runs: StoredQaRun[]): QaDomainMetrics {

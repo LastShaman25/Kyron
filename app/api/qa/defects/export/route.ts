@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { TEAM_REVIEWER_ROLES } from "@/lib/roles";
 import { requestErrorResponse } from "@/server/http/api-response";
 import { requireCurrentUserRole } from "@/server/identity/current-user";
 import { listDefects } from "@/server/qa/defects";
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await requireCurrentUserRole("admin", "developer");
+    await requireCurrentUserRole(...TEAM_REVIEWER_ROLES);
 
     const defects = await listDefects();
     const stamp = new Date().toISOString().slice(0, 10);

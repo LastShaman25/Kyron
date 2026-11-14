@@ -267,6 +267,56 @@ afterAll(() => {
   }
 });
 
+describe("the User role", () => {
+  it("can't manage accounts", async () => {
+    seed({ id: "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a", name: "Uma User", role: "user" });
+    await signInAs("9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a", "user");
+
+    expect((await GET()).status).toBe(403);
+    expect((await POST(request("/api/accounts", "POST", { name: "Sam", role: "user" }))).status).toBe(403);
+    expect(writesTo("INSERT")).toHaveLength(0);
+  });
+
+  it("is a role the admin can give, and the only other choices are Admin and Developer", async () => {
+    await signInAs(adaId, "admin");
+
+    const created = await issued(await POST(request("/api/accounts", "POST", { name: "Uma User", role: "user" })));
+
+    expect(created.account).toMatchObject({ name: "Uma User", role: "user", status: "active" });
+
+    const moved = await PATCH(request(`/api/accounts/${danaId}`, "PATCH", { role: "user" }), params(danaId));
+
+    expect(moved.status).toBe(200);
+    expect(table.get(danaId)?.role).toBe("user");
+
+    const wrong = await POST(request("/api/accounts", "POST", { name: "Sam", role: "owner" }));
+
+    expect(wrong.status).toBe(400);
+    await expect(wrong.json()).resolves.toMatchObject({ error: { message: "Choose Admin, Developer or User." } });
+  });
+
+  it("asks for the migration when the table doesn't allow it yet", async () => {
+    await signInAs(adaId, "admin");
+    db.respond = (query, values) => {
+      if (query.startsWith("INSERT INTO accounts")) {
+        throw Object.assign(new Error('violates check constraint "accounts_role_check"'), {
+          code: "23514",
+          constraint: "accounts_role_check",
+        });
+      }
+
+      return accountsTable(query, values);
+    };
+
+    const response = await POST(request("/api/accounts", "POST", { name: "Uma User", role: "user" }));
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: "The User role needs the latest migration. Run npm run db:migrate first." },
+    });
+  });
+});
+
 describe("who may use the accounts routes", () => {
   it("answers 401 when signed out", async () => {
     const list = await GET();

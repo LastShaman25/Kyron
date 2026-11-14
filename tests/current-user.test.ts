@@ -36,6 +36,7 @@ import {
   requireCurrentUserRole,
   sessionUserFromAccount,
 } from "@/server/identity/current-user";
+import { LOG_VIEWER_ROLES, TEAM_REVIEWER_ROLES } from "@/lib/roles";
 import { createSessionToken, END_SESSION_PATH } from "@/server/identity/session-token";
 import type { AccessRole } from "@/types/api";
 
@@ -105,6 +106,20 @@ describe("the current user", () => {
 
     await expect(requireCurrentUserRole("admin")).rejects.toBeInstanceOf(ForbiddenError);
     await expect(requireCurrentUserRole("admin", "developer")).resolves.toMatchObject({ role: "developer" });
+  });
+
+  it("lets a User into the workspace but not into Logs", async () => {
+    await signIn(accountId, "user", 2);
+    mocks.rows = () => [accountRow({ role: "user" })];
+
+    await expect(getWorkspaceAccount()).resolves.toEqual({ name: "Dana Reviewer", role: "user" });
+    await expect(getPageUser()).resolves.toMatchObject({ role: "user" });
+    await expect(requireCurrentUserRole(...LOG_VIEWER_ROLES)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(requireCurrentUserRole(...TEAM_REVIEWER_ROLES)).resolves.toMatchObject({ role: "user" });
+
+    // A developer moved to User loses Logs on the next request.
+    await signIn(accountId, "developer", 2);
+    await expect(requireCurrentUserRole(...LOG_VIEWER_ROLES)).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("ends the session of a disabled account", async () => {

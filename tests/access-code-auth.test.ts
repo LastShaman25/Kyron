@@ -120,6 +120,18 @@ describe("session tokens", () => {
     });
   });
 
+  it("accepts every account role, including User, and nothing else", async () => {
+    const userToken = await createSessionToken({ sub: "6a1c3f0e-2b4d-4e8f-9a7b-1c2d3e4f5a6b", role: "user", ver: 2 }, secret, now);
+
+    await expect(verifySessionToken(userToken, secret, now)).resolves.toMatchObject({ role: "user", ver: 2 });
+
+    for (const role of ["owner", "Admin", "", null]) {
+      const token = await signClaims({ sub: "x", role, ver: 1, iat: now / 1000, exp: now / 1000 + SESSION_LIFETIME_SECONDS });
+
+      await expect(verifySessionToken(token, secret, now), String(role)).resolves.toBeNull();
+    }
+  });
+
   it("reads a cookie issued before session versions as version 1", async () => {
     const token = await signClaims({
       sub: "access-developer",

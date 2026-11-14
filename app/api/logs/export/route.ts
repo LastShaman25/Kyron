@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { LOG_VIEWER_ROLES } from "@/lib/roles";
 import { requestErrorResponse } from "@/server/http/api-response";
 import { requireCurrentUserRole } from "@/server/identity/current-user";
 import { logsErrorResponse } from "@/server/logging/http";
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    await requireCurrentUserRole("admin", "developer");
+    await requireCurrentUserRole(...LOG_VIEWER_ROLES);
 
     const file = await exportLogs(kind, format);
 

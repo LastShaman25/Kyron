@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { LOG_VIEWER_ROLES } from "@/lib/roles";
 import { parsePageRequest } from "@/server/http/pagination";
 import { requireCurrentUserRole } from "@/server/identity/current-user";
 import { logsErrorResponse, logsJson, parseEventFilter } from "@/server/logging/http";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    await requireCurrentUserRole("admin", "developer");
+    await requireCurrentUserRole(...LOG_VIEWER_ROLES);
 
     const searchParams = request.nextUrl.searchParams;
 

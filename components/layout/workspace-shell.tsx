@@ -28,6 +28,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { signOut } from "@/features/auth/api";
+import { canViewLogs, ROLE_LABELS } from "@/lib/roles";
 import { cn } from "@/lib/utils";
 import type { WorkspaceAccount } from "@/types/api";
 
@@ -250,9 +251,7 @@ function CurrentUserMenu({ compact = false }: { compact?: boolean }) {
       {compact ? null : (
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{name}</p>
-          <Badge variant={role === "admin" ? "info" : "neutral"}>
-            {role === "admin" ? "Admin" : "Developer"}
-          </Badge>
+          <Badge variant={role === "admin" ? "info" : "neutral"}>{ROLE_LABELS[role]}</Badge>
         </div>
       )}
       <Button
@@ -318,12 +317,14 @@ function PrimaryNavigationLinks({ pathname }: { pathname: string }) {
         icon={ShieldCheck}
         label="QA agent"
       />
-      <NavigationLink
-        active={pathname.startsWith("/logs")}
-        href="/logs"
-        icon={ScrollText}
-        label="Logs"
-      />
+      {canViewLogs(account.role) ? (
+        <NavigationLink
+          active={pathname.startsWith("/logs")}
+          href="/logs"
+          icon={ScrollText}
+          label="Logs"
+        />
+      ) : null}
       {account.role === "admin" ? (
         <NavigationLink
           active={pathname.startsWith("/kyron")}

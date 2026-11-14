@@ -86,7 +86,7 @@ export async function getPageUser(): Promise<CurrentUser> {
 export async function getWorkspaceAccount(): Promise<WorkspaceAccount | null> {
   const state = await readSessionState();
 
-  if (state.status !== "active" || state.user.role === "user") {
+  if (state.status !== "active") {
     return null;
   }
 

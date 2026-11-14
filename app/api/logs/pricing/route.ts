@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { LOG_VIEWER_ROLES } from "@/lib/roles";
 import { requestErrorResponse } from "@/server/http/api-response";
 import { hasSameOrigin } from "@/server/http/request-origin";
 import { requireCurrentUserRole } from "@/server/identity/current-user";
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await requireCurrentUserRole("admin", "developer");
+    await requireCurrentUserRole(...LOG_VIEWER_ROLES);
 
     return logsJson((await getModelPrices()) satisfies ModelPriceListResponse);
   } catch (error) {

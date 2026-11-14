@@ -10,6 +10,7 @@ import {
   notFoundErrorResponse,
   requestErrorResponse,
 } from "@/server/http/api-response";
+import { isAccessRole } from "@/lib/roles";
 import type { AccessRole, AccountStatus, ApiErrorResponse } from "@/types/api";
 
 import {
@@ -32,14 +33,13 @@ const MAX_NAME_LENGTH = 80;
 const MAX_EMAIL_LENGTH = 254;
 // Generous: the service applies the real code rules and explains them.
 const MAX_CODE_INPUT_LENGTH = 200;
-const ROLES: readonly AccessRole[] = ["admin", "developer"];
 const STATUSES: readonly AccountStatus[] = ["active", "disabled"];
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const NAME_MESSAGE = `Enter a name of 1 to ${MAX_NAME_LENGTH} characters, on one line.`;
 const EMAIL_MESSAGE = "Enter an email like name@example.com, or leave it empty.";
-const ROLE_MESSAGE = "Choose Admin or Developer.";
+const ROLE_MESSAGE = "Choose Admin, Developer or User.";
 const STATUS_MESSAGE = "Choose active or disabled.";
 const CODE_MESSAGE = "A code needs 8 to 64 letters or numbers.";
 
@@ -218,9 +218,7 @@ function readEmail(value: unknown): ParseResult<string | null> {
 }
 
 function readRole(value: unknown): ParseResult<AccessRole> {
-  return ROLES.includes(value as AccessRole)
-    ? { ok: true, value: value as AccessRole }
-    : invalid(ROLE_MESSAGE);
+  return isAccessRole(value) ? { ok: true, value } : invalid(ROLE_MESSAGE);
 }
 
 // Optional: missing, null or empty means "generate one".
