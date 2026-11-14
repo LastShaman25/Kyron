@@ -179,6 +179,11 @@ undocumented `/api/v1` endpoints, so the launcher may use it.
   `"error"` when the render failed; the activity's `status` is then `"error"`
   too, also in `list_lesson_activities`.
 - Kyron's `citations` field was empty for the generated draft.
+- Each scene in `get_lesson_activity` carries a signed `scene_image_url` whose
+  lifetime Kyron does not document. "Check content & scenes" keeps an
+  activity's links in server memory for at most 60 s (never stored, logged or
+  sent to the browser) and reads the activity again when a kept link is
+  refused.
 
 ## API gaps for future workflow
 

@@ -273,7 +273,8 @@ shows the course content only, as QA left it after its fixes:
   background, opening and closing pages, as found in the course).
 - **Assets by topic:** each topic's objectives, enduring understandings and
   essential questions, then each asset: its scenes by video part (setup,
-  on-screen text, narration, with a **Show picture** button), or its script;
+  on-screen text, narration, and its picture, which loads as it scrolls into
+  view), or its script;
   questions with their options, correct answers and explanation or model
   answer; model answers, question bank, knowledge and misconceptions.
 - **Vocabulary** and **lesson misconceptions**.
@@ -288,12 +289,16 @@ built from the same Kyron read as QA's own checked content and without links.
 `GET /api/qa/runs/[id]/course-review` serves it once per approval snapshot,
 outside the polled run data. A check made before the review copy existed reads
 the draft once and keeps the copy only while QA's content hash still matches.
-**Show picture** reads only a scene that is in that run's review copy, from
-Kyron (read-only), and streams its picture through
-`GET /api/qa/runs/[id]/scene-picture` (https only; PNG, JPEG, WebP or GIF; at
-most 10 MB; 20 s). The signed link never reaches the browser, the database or
-the logs. The CPE/Stevens background is the app's own file
-(`GET /api/qa/runs/[id]/format-background`).
+A scene's picture loads on its own as it scrolls into view (in a fixed 16:9
+box, so the page does not move). The server serves only a scene that is in
+that run's review copy, reads its activity from Kyron (read-only), and streams
+the picture through `GET /api/qa/runs/[id]/scene-picture` (https only; PNG,
+JPEG, WebP or GIF; at most 10 MB; 20 s). An activity's picture links are kept
+in server memory for 60 s, so its scenes' pictures cost one Kyron read; a kept
+link Kyron refuses (it may have expired) is read once more. The signed link
+never reaches the browser, the database or the logs. The CPE/Stevens
+background is the app's own file (`GET /api/qa/runs/[id]/format-background`)
+and loads on its own too.
 
 The approval is refused if the lesson changed in Kyron since QA checked it,
 in QA's checked content (`contentHash`) or in the review copy (`reviewHash`,

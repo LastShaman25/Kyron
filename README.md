@@ -15,7 +15,7 @@ course drafts.
 4. Check content & scenes – /drafts/[id]/review shows the course content only: lesson, presentation (with the
                             video format), assets by topic with every scene, vocabulary and misconceptions;
                             approving it is the only decision a person makes and starts rendering (uses Kyron
-                            credits)
+                            credits); a built draft opens here directly, with every scene's picture
 5. Render video           – Kyron renders; QA checks the narration
 
 "Template" means only the CPE or Stevens pages (background, opening, closing); Kyron's output is "the course".
@@ -100,7 +100,9 @@ GitHub Pages, and use that address as both `client_id` and
 `KYRON_OAUTH_CLIENT_ID`. The app asks for `read write`; choose **Reconnect**
 after upgrading so QA can write fixes. `QA_KYRON_WRITES` and `QA_KYRON_VIDEO`
 control what QA may change and render: `off`, `test-only` (drafts named
-"[QA Test] …") or `all`. Both default to `all` when unset; rendering also needs
+"[QA Test] …") or `all`. With `test-only`, any other course says "Video
+rendering is turned off on this site (QA_KYRON_VIDEO)" and does not render.
+Both default to `all` when unset; rendering also needs
 writes, and a course renders only after a person approves its content and
 scenes. An explicit value wins over the default, so `QA_KYRON_VIDEO=off` stays
 the kill switch: to render, set it to `all` or delete the line in `.env.local`
@@ -231,13 +233,15 @@ Known gaps:
 ## Main routes
 
 - `/sign-in`: access-code sign-in
-- `/qa`: QA agent checks, production jobs (`/qa/production`), escalations (course setups only), defects (`/qa/defects`) and rubrics;
+- `/qa`: QA agent checks, production jobs (`/qa/production`), escalations (course setups and pasted lessons), defects (`/qa/defects`) and rubrics;
   each run's QA record is `/qa/runs/[id]`
 - `/kyron`: admin Kyron MCP connection, course content and QA revisions (`/kyron/content`), and the tool catalog (`/kyron/tools`)
-- `/drafts`: workspace management and status filters
+- `/drafts`: workspace management and status filters; **View details** opens a
+  built course straight on Check content & scenes
 - `/drafts/new`: start a draft from one prompt box and its files; sending it
   opens the plan, which is drafted automatically
-- `/drafts/[id]`: generate, edit, submit, and monitor a draft
+- `/drafts/[id]`: generate, edit, submit, and monitor a draft; when Kyron
+  finishes a build watched here, the page opens Check content & scenes
 - `/drafts/[id]/review`: Check content & scenes: the course content to approve
   before its videos are rendered
 - `/sources`: upload and manage reusable source files

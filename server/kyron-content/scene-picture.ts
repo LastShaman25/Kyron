@@ -5,6 +5,7 @@ import { withKyronReader } from "@/server/kyron-mcp/service";
 import { asRecord, readString } from "@/server/qa/evaluators/parsing";
 
 import { readId, sceneRecords } from "./records";
+import { createSceneLinkCache, type SceneLinks } from "./scene-link-cache";
 
 export const MAX_PICTURE_BYTES = 10 * 1024 * 1024;
 const PICTURE_TIMEOUT_MS = 20_000;
@@ -17,25 +18,74 @@ export type PictureType = (typeof PICTURE_TYPES)[number];
 // A picture shown on "Check content & scenes", as served to the browser.
 export type ReviewPicture = { bytes: Uint8Array<ArrayBuffer>; contentType: PictureType };
 
+// The pictures of one activity's scenes load together on "Check content &
+// scenes", so the activity's links are read once and kept for a minute.
+const sceneLinks = createSceneLinkCache();
+
+// Forgets every kept link (for tests).
+export function forgetScenePictureLinks(): void {
+  sceneLinks.clear();
+}
+
+// A download Kyron's storage refused (4xx other than 429), for example a kept
+// signed link that has expired since it was read.
+class RefusedLinkError extends KyronMcpError {}
+
 // One scene's picture, for the person checking the course's content and
-// scenes without opening Kyron. The activity is read again (read-only) for
-// the scene's signed picture link, which is used once, here, to download the
-// picture: it is never stored, logged, returned or put in an error message.
-// Null when that activity has no such scene, or the scene has no picture.
+// scenes without opening Kyron. The activity is read (read-only) for its
+// scenes' signed picture links, which are used here to download the picture:
+// they are never stored, logged, returned or put in an error message, and
+// kept only in memory for a minute. Null when that activity has no such
+// scene, or the scene has no picture.
 export async function readScenePicture(activityId: number, sceneId: string): Promise<ReviewPicture | null> {
-  const link = await withKyronReader(async (read) => {
+  const kept = sceneLinks.links(activityId, () => readSceneLinks(activityId, sceneId));
+  const link = (await kept.links).get(sceneId) ?? null;
+
+  if (!kept.reused) {
+    return link ? downloadPicture(link) : null;
+  }
+
+  if (link) {
+    try {
+      return await downloadPicture(link);
+    } catch (error) {
+      if (!(error instanceof RefusedLinkError)) {
+        throw error;
+      }
+    }
+  }
+
+  // A kept link that was refused, or none for this scene: read the activity
+  // once more, and try that answer once.
+  sceneLinks.forget(activityId, kept.links);
+
+  const fresh = (await sceneLinks.links(activityId, () => readSceneLinks(activityId, sceneId)).links).get(sceneId) ?? null;
+
+  return fresh ? downloadPicture(fresh) : null;
+}
+
+// Every scene's picture link in the activity, by scene id. The read is logged
+// with the ids only.
+async function readSceneLinks(activityId: number, sceneId: string): Promise<SceneLinks> {
+  return withKyronReader(async (read) => {
     const activity = asRecord(await read("get_lesson_activity", { id: activityId }, { activityId, sceneId }));
 
     if (!activity || readId(activity.id) !== activityId) {
       throw new KyronMcpError("KYRON_INVALID_RESPONSE", "Kyron returned an unexpected response: not the activity asked for.");
     }
 
-    const scene = sceneRecords(activity).get(sceneId);
+    const links = new Map<string, string>();
 
-    return (scene ? readString(scene, "scene_image_url")?.trim() : null) || null;
+    for (const [id, scene] of sceneRecords(activity)) {
+      const link = readString(scene, "scene_image_url")?.trim();
+
+      if (link) {
+        links.set(id, link);
+      }
+    }
+
+    return links;
   }, "review.view");
-
-  return link ? downloadPicture(link) : null;
 }
 
 // https only, a picture type only, and at most MAX_PICTURE_BYTES (by the
@@ -47,11 +97,13 @@ async function downloadPicture(link: string): Promise<ReviewPicture> {
 
   if (!response.ok) {
     await discard(response);
-    throw new KyronMcpError(
-      "KYRON_MCP_UNAVAILABLE",
-      `Kyron's picture could not be downloaded (HTTP ${response.status}).`,
-      response.status === 429 || response.status >= 500,
-    );
+
+    const message = `Kyron's picture could not be downloaded (HTTP ${response.status}).`;
+    const retryable = response.status === 429 || response.status >= 500;
+
+    throw retryable || response.status < 400
+      ? new KyronMcpError("KYRON_MCP_UNAVAILABLE", message, retryable)
+      : new RefusedLinkError("KYRON_MCP_UNAVAILABLE", message);
   }
 
   const declaredType = pictureType(response.headers.get("content-type"));

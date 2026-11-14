@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AnswerOptions, ExtraLists } from "@/features/kyron-content/components/activity-card";
 import { formatBackgroundUrl, scenePictureUrl } from "@/features/qa/api";
-import { PictureToggle } from "@/features/template-review/components/picture-toggle";
+import { CoursePicture } from "@/features/template-review/components/course-picture";
 import {
   formatPageLabel,
   misconceptionTarget,
@@ -23,8 +23,8 @@ import { type KyronCourseReview, type KyronReviewScene, type QaVideoFormatResult
 // the lesson, its presentation and video format, each topic with every
 // asset's full contents and scenes, the vocabulary and the lesson's
 // misconceptions. It is QA's copy of Kyron after its fixes, so nobody needs to
-// open Kyron to check it; it holds no Kyron links. Pictures load only on a
-// click, through the app's own routes.
+// open Kyron to check it; it holds no Kyron links. Pictures load on their own
+// as they scroll into view, through the app's own routes.
 export function CourseReview({
   review,
   runId,
@@ -64,9 +64,9 @@ export function CourseReview({
                 <dd className="grid gap-2">
                   <span>{formatLine}</span>
                   {showsFormatBackground(review, videoFormat) ? (
-                    <PictureToggle
+                    <CoursePicture
                       alt={`${formatName ?? "Video format"} template background page`}
-                      label="Show background"
+                      key={formatBackgroundUrl(runId)}
                       src={formatBackgroundUrl(runId)}
                     />
                   ) : null}
@@ -283,11 +283,7 @@ function SceneBlock({
         <p className="text-xs text-muted-foreground">No narration.</p>
       )}
       {pictureUrl ? (
-        <PictureToggle
-          alt={scene.title ?? `Scene ${number} picture`}
-          label="Show picture"
-          src={pictureUrl}
-        />
+        <CoursePicture alt={scene.title ?? `Scene ${number} picture`} key={pictureUrl} src={pictureUrl} />
       ) : null}
     </div>
   );

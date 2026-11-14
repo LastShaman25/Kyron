@@ -13,6 +13,7 @@ import {
   formatDraftDate,
   formatDuration,
 } from "@/features/drafts/shared/format";
+import { recordDetailsHref } from "@/features/drafts/shared/links";
 import { DeleteWorkspaceButton } from "@/features/drafts/workspaces/components/delete-workspace-button";
 import { draftFilterLabel } from "@/features/drafts/workspaces/components/workspace-list-filters";
 import type {
@@ -165,7 +166,7 @@ function RecordActions({
       <div className="flex flex-wrap justify-end gap-1.5">
         <Link
           className={buttonVariants({ size: "sm", variant: "outline" })}
-          href={`/drafts/${workspace.id}`}
+          href={recordDetailsHref(record)}
         >
           View details
         </Link>
@@ -198,7 +199,7 @@ function RecordActions({
     <div className="flex flex-wrap justify-end gap-1.5">
       <Link
         className={buttonVariants({ size: "sm", variant: "outline" })}
-        href={`/drafts/${workspace.id}`}
+        href={recordDetailsHref(record)}
       >
         {status === "editing" ? "Continue" : "View details"}
       </Link>

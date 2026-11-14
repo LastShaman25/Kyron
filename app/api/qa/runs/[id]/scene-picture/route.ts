@@ -7,11 +7,12 @@ import { getScenePicture } from "@/server/qa/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// One read of the activity from Kyron, then a download of at most 20 s.
+// At most two reads of the activity from Kyron (a kept link that expired is
+// read again), each followed by a download of at most 20 s.
 export const maxDuration = 60;
 
 // GET ?activity=&scene=: a scene's picture for "Check content & scenes",
-// read from Kyron on the person's click. Only the picture's bytes are sent;
+// loaded as the scene scrolls into view. Only the picture's bytes are sent;
 // Kyron's signed link stays on the server.
 export async function GET(request: NextRequest, context: QaRouteContext<{ id: string }>) {
   const { id } = await context.params;

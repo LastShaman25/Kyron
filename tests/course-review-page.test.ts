@@ -12,12 +12,14 @@ import {
 import {
   formatPageLabel,
   misconceptionTarget,
+  pictureAttemptUrl,
   presentationLabel,
   reviewTopics,
   sceneParts,
   showsFormatBackground,
   videoFormatLine,
 } from "@/features/template-review/course-review-model";
+import { formatBackgroundUrl, scenePictureUrl } from "@/features/qa/api";
 import { sceneSetupLine } from "@/features/template-review/scene-setup";
 import type {
   KyronCourseReview,
@@ -174,6 +176,17 @@ describe("course review on Check content & scenes", () => {
   it("calls Kyron's slide setting the slide style, keeping 'template' for the CPE/Stevens pages", () => {
     expect(presentationLabel("Slide template")).toBe("Slide style");
     expect(presentationLabel("Avatar")).toBe("Avatar");
+  });
+
+  it("asks the server again for a picture after Try again", () => {
+    const scene = scenePictureUrl("run-1", "506133", "613945");
+    const background = formatBackgroundUrl("run-1");
+
+    expect(scene).toBe("/api/qa/runs/run-1/scene-picture?activity=506133&scene=613945");
+    expect(pictureAttemptUrl(scene, 0)).toBe(scene);
+    expect(pictureAttemptUrl(scene, 2)).toBe(`${scene}&try=2`);
+    expect(pictureAttemptUrl(background, 0)).toBe("/api/qa/runs/run-1/format-background");
+    expect(pictureAttemptUrl(background, 1)).toBe("/api/qa/runs/run-1/format-background?try=1");
   });
 
   it("labels the template's opening and closing pages", () => {

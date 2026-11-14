@@ -55,8 +55,9 @@ export function getCourseReview(runId: string, signal?: AbortSignal) {
   return getJson<QaCourseReviewResponse>(`/api/qa/runs/${runId}/course-review`, signal);
 }
 
-// Picture addresses for <img>, loaded only when the person asks to see one.
-// The server reads the scene's picture from Kyron; the link never reaches the page.
+// Picture addresses for <img>, loaded as each scene scrolls into view on
+// "Check content & scenes". The server reads the scene's picture from Kyron;
+// the link never reaches the page.
 export function scenePictureUrl(runId: string, activityId: string, sceneId: string): string {
   return `/api/qa/runs/${encodeURIComponent(runId)}/scene-picture?${new URLSearchParams({ activity: activityId, scene: sceneId })}`;
 }

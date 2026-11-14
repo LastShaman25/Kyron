@@ -17,6 +17,7 @@ import type {
   BatchDraftItem,
   BatchDraftStatus,
 } from "@/features/batches/types";
+import { batchItemDetailsHref } from "@/features/drafts/shared/links";
 
 type BatchDraftListProps = {
   // A generation queue is running: row actions wait for it.
@@ -311,7 +312,7 @@ function ItemActions({
       {canViewDetails ? (
         <Link
           className="inline-flex h-8 items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-semibold hover:bg-muted"
-          href={`/drafts/${item.id}`}
+          href={batchItemDetailsHref(item)}
         >
           View details
         </Link>

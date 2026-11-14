@@ -8,9 +8,11 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
+import { buildJustFinished, type BuildWatch, watchBuild } from "@/features/drafts/kyron-drafts/build-watch";
 import { useDraftPolling } from "@/features/drafts/kyron-drafts/hooks/use-draft-polling";
 import { DraftApiError } from "@/features/drafts/shared/api-response";
 import { DraftStatusBadge } from "@/features/drafts/shared/components/draft-status-badge";
+import { checkHref } from "@/features/drafts/shared/links";
 import { getWorkspaceEditorDisplayStatus } from "@/features/drafts/shared/status";
 import { AutosaveStatus } from "@/features/drafts/workspaces/components/autosave-status";
 import { CourseSourceCard } from "@/features/drafts/workspaces/components/course-source-card";
@@ -80,6 +82,24 @@ export function WorkspaceEditor({
   const generator = useCourseSetupGenerator();
   const polling = useDraftPolling(workspace?.kyronDraftId ?? null);
   const autosavePhase = autosave.state.phase;
+
+  // Kyron finished the build this page was watching: open the course on
+  // "Check content & scenes". Opening a course that was already built stays
+  // here, so the plan is always reachable.
+  const buildWatchRef = useRef<BuildWatch>("unknown");
+  const kyronDraftId = workspace?.kyronDraftId ?? null;
+  const polledDraft = polling.state.draft;
+
+  useEffect(() => {
+    const previous = buildWatchRef.current;
+    const next = watchBuild(previous, polledDraft, kyronDraftId);
+
+    buildWatchRef.current = next;
+
+    if (buildJustFinished(previous, next)) {
+      router.push(checkHref(workspaceId));
+    }
+  }, [kyronDraftId, polledDraft, router, workspaceId]);
 
   // The quality check may fix setup fields on the server; reload them so the
   // next autosave does not overwrite the fixes. Unsaved edits take priority.

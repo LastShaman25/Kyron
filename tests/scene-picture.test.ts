@@ -56,7 +56,9 @@ import { NextRequest } from "next/server";
 import { GET as getFormatBackgroundRoute } from "@/app/api/qa/runs/[id]/format-background/route";
 import { GET as getScenePictureRoute } from "@/app/api/qa/runs/[id]/scene-picture/route";
 import { formatBackgroundUrl, scenePictureUrl } from "@/features/qa/api";
-import { MAX_PICTURE_BYTES, readScenePicture } from "@/server/kyron-content/scene-picture";
+import { forgetScenePictureLinks, MAX_PICTURE_BYTES, readScenePicture } from "@/server/kyron-content/scene-picture";
+import { createSceneLinkCache } from "@/server/kyron-content/scene-link-cache";
+import { logEvent } from "@/server/logging/writer";
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
 import * as repository from "@/server/qa/repository";
 import { createRunRecord } from "@/server/qa/run-records";
@@ -80,6 +82,8 @@ const fetchMock = vi.fn<typeof fetch>();
 
 beforeEach(() => {
   store.reset();
+  forgetScenePictureLinks();
+  vi.mocked(logEvent).mockClear();
   mocks.reads.length = 0;
   mocks.activities = { 504105: kyronActivity(), 504106: otherKyronActivity() };
   mocks.user = { id: "owner-1", name: "Tester", email: "t@example.com", role: "admin" };
@@ -90,6 +94,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("reading a scene's picture from Kyron", () => {
@@ -136,6 +141,7 @@ describe("reading a scene's picture from Kyron", () => {
       "javascript:alert('SECRET')",
     ]) {
       mocks.activities[504105] = kyronActivity(link);
+      forgetScenePictureLinks();
 
       const error = await readScenePicture(504105, "610135").catch((caught: unknown) => caught);
 
@@ -219,6 +225,7 @@ describe("reading a scene's picture from Kyron", () => {
 
     expect(offline.retryable).toBe(true);
 
+    forgetScenePictureLinks();
     fetchMock.mockImplementationOnce(async () => new Response(`AccessDenied for ${LINK}`, { status: 403 }));
 
     const denied = await expectRefusal(readScenePicture(504105, "610135"), "(HTTP 403)");
@@ -231,7 +238,159 @@ describe("reading a scene's picture from Kyron", () => {
   });
 });
 
+describe("keeping an activity's picture links for a minute", () => {
+  const OTHER_LINK = "https://cdn.kyron.example/signed/q.png?sig=QSECRET";
+  const NEW_LINK = "https://cdn.kyron.example/signed/scene-610135-new.png?sig=NEWSECRET";
+  const fetched = () => fetchMock.mock.calls.map(([url]) => String(url));
+
+  it("reads an activity once for the pictures of its scenes, also at the same time", async () => {
+    expect(await readScenePicture(504105, "610135")).toEqual({ bytes: PNG, contentType: "image/png" });
+    expect(await readScenePicture(504105, "610140")).toEqual({ bytes: PNG, contentType: "image/png" });
+    expect(mocks.reads).toHaveLength(1);
+    expect(fetched()).toEqual([LINK, OTHER_LINK]);
+
+    forgetScenePictureLinks();
+    mocks.reads.length = 0;
+
+    await Promise.all([
+      readScenePicture(504105, "610135"),
+      readScenePicture(504105, "610140"),
+      readScenePicture(504105, "610135"),
+    ]);
+    expect(mocks.reads).toHaveLength(1);
+  });
+
+  it("reads the activity again after a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-13T12:00:00.000Z"));
+
+    await readScenePicture(504105, "610135");
+    vi.setSystemTime(new Date("2026-11-13T12:00:59.000Z"));
+    await readScenePicture(504105, "610135");
+    expect(mocks.reads).toHaveLength(1);
+
+    vi.setSystemTime(new Date("2026-11-13T12:01:00.001Z"));
+    await readScenePicture(504105, "610135");
+    expect(mocks.reads).toHaveLength(2);
+  });
+
+  it("reads once more when Kyron refuses a kept link, and keeps every link out of the output", async () => {
+    for (const status of [403, 404, 410]) {
+      forgetScenePictureLinks();
+      mocks.reads.length = 0;
+      mocks.activities[504105] = kyronActivity();
+      fetchMock.mockClear();
+
+      await readScenePicture(504105, "610135");
+      // Kyron's link has expired; a new read gives a new one.
+      mocks.activities[504105] = kyronActivity(NEW_LINK);
+      fetchMock.mockImplementationOnce(async () => new Response(`Expired: ${LINK}`, { status }));
+
+      const result = await readScenePicture(504105, "610135");
+
+      expect(result, String(status)).toEqual({ bytes: PNG, contentType: "image/png" });
+      expect(mocks.reads).toHaveLength(2);
+      expect(fetched()).toEqual([LINK, LINK, NEW_LINK]);
+    }
+
+    expect(JSON.stringify(mocks.reads)).not.toMatch(SECRETS);
+    expect(JSON.stringify(vi.mocked(logEvent).mock.calls)).not.toMatch(SECRETS);
+  });
+
+  it("does not read again for a fresh link Kyron refuses, a busy server or a network error", async () => {
+    fetchMock.mockImplementationOnce(async () => new Response("denied", { status: 403 }));
+    await expectRefusal(readScenePicture(504105, "610135"), "(HTTP 403)");
+    expect(mocks.reads).toHaveLength(1);
+
+    fetchMock.mockImplementationOnce(async () => new Response("busy", { status: 503 }));
+    await expectRefusal(readScenePicture(504105, "610135"), "(HTTP 503)");
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError(`fetch failed: ${LINK}`);
+    });
+    await expectRefusal(readScenePicture(504105, "610135"), "network error or timeout");
+    expect(mocks.reads).toHaveLength(1);
+  });
+
+  it("gives up after the second refusal", async () => {
+    await readScenePicture(504105, "610135");
+    fetchMock.mockImplementation(async () => new Response("denied", { status: 403 }));
+
+    await expectRefusal(readScenePicture(504105, "610135"), "(HTTP 403)");
+    expect(mocks.reads).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not keep a failed read", async () => {
+    mocks.activities[504105] = { ...kyronActivity(), id: 504106 };
+    await expectRefusal(readScenePicture(504105, "610135"), "unexpected response");
+
+    mocks.activities[504105] = kyronActivity();
+    expect(await readScenePicture(504105, "610135")).toEqual({ bytes: PNG, contentType: "image/png" });
+    expect(mocks.reads).toHaveLength(2);
+  });
+
+  it("drops the oldest activity once it keeps the most it may", async () => {
+    let time = 0;
+    const cache = createSceneLinkCache({ maxActivities: 2, now: () => time, ttlMs: 1_000 });
+    const read = vi.fn(async () => new Map([["1", "https://example.test/p.png"]]));
+    const kept = async (activityId: number) => {
+      const result = cache.links(activityId, read);
+
+      await result.links;
+
+      return result.reused;
+    };
+
+    expect([await kept(1), await kept(2), await kept(2)]).toEqual([false, false, true]);
+    // A third activity pushes out the first.
+    expect(await kept(3)).toBe(false);
+    expect([await kept(3), await kept(1)]).toEqual([true, false]);
+    expect(read).toHaveBeenCalledTimes(4);
+
+    time = 1_001;
+    expect(await kept(1)).toBe(false);
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it("stops sharing a Kyron read that hangs, so Try again reads again", async () => {
+    let time = 0;
+    const cache = createSceneLinkCache({ now: () => time });
+    // Never settles, like a stalled Kyron connection.
+    const hung = vi.fn(() => new Promise<Map<string, string>>(() => undefined));
+    const read = vi.fn(async () => new Map([["1", "https://example.test/p.png"]]));
+
+    expect(cache.links(7, hung).reused).toBe(false);
+    time = 29_999;
+    // Still shared while it may yet answer.
+    expect(cache.links(7, read).reused).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+
+    time = 30_000;
+    const fresh = cache.links(7, read);
+
+    expect(fresh.reused).toBe(false);
+    expect(await fresh.links).toEqual(new Map([["1", "https://example.test/p.png"]]));
+    expect(hung).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    // The new read is kept as usual.
+    expect(cache.links(7, read).reused).toBe(true);
+  });
+});
+
 describe("the scene picture route", () => {
+  it("reads an activity once for two of its pictures", async () => {
+    const run = await savedRun();
+
+    for (const scene of ["610135", "610140"]) {
+      const response = await getScenePictureRoute(request(scenePictureUrl(run.id, "504105", scene)), context(run.id));
+
+      expect(response.status, scene).toBe(200);
+    }
+
+    expect(mocks.reads).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("serves a picture of a scene in the run's approval copy, kept private and only ever an image", async () => {
     const run = await savedRun();
     const response = await getScenePictureRoute(request(scenePictureUrl(run.id, "504105", "610135")), context(run.id));
@@ -440,8 +599,8 @@ function reviewScene(id: string, hasPicture: boolean): KyronReviewScene {
   };
 }
 
-// The approval copy: 504105 has 610135 (picture) and 610136 (none); 504106
-// has 610150 (picture).
+// The approval copy: 504105 has 610135 (picture), 610136 (none) and 610140
+// (picture); 504106 has 610150 (picture).
 function courseReview(): KyronCourseReview {
   const activity = (id: string, scenes: KyronReviewScene[]) => ({
     id,
@@ -467,7 +626,7 @@ function courseReview(): KyronCourseReview {
     misconceptions: [],
     vocabulary: [],
     activities: [
-      activity("504105", [reviewScene("610135", true), reviewScene("610136", false)]),
+      activity("504105", [reviewScene("610135", true), reviewScene("610136", false), reviewScene("610140", true)]),
       activity("504106", [reviewScene("610150", true)]),
     ],
   };

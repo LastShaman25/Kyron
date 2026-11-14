@@ -125,6 +125,12 @@ export function presentationLabel(label: string): string {
   return label === SLIDE_SETTING ? "Slide style" : label;
 }
 
+// A picture's address for its next attempt: a new address after "Try again",
+// so the browser asks the server again. The picture routes ignore "try".
+export function pictureAttemptUrl(src: string, attempt: number): string {
+  return attempt > 0 ? `${src}${src.includes("?") ? "&" : "?"}try=${attempt}` : src;
+}
+
 // "CPE template opening page"
 export function formatPageLabel(page: "opening" | "closing", videoFormat: QaVideoFormatResult | null): string {
   const name = videoFormat ? (VIDEO_FORMAT_LABELS[videoFormat.format] ?? videoFormat.format) : null;
