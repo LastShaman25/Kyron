@@ -253,6 +253,60 @@ export async function hasKyronLessonRun(workspaceId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+// Kyron checks that stopped because the Kyron sign-in was missing or no
+// longer worked (stopCause "kyron_sign_in"): stopped in the last `days`
+// days, begun before `createdBefore` (when Kyron was last connected), never
+// approved, with no render requested and not claimed by another pass in the
+// last `claimMinutes`, each still the latest check of its course, newest
+// first. These are the ones connecting Kyron starts again. A check stopped
+// before the cause was recorded matches by its stop message (`legacyMessage`).
+export async function listChecksStoppedForKyronSignIn({
+  claimMinutes,
+  createdBefore,
+  days,
+  legacyMessage,
+  limit,
+}: {
+  claimMinutes: number;
+  createdBefore: string;
+  days: number;
+  legacyMessage: string;
+  limit: number;
+}): Promise<StoredQaRun[]> {
+  const rows = (await getDatabase()`
+    SELECT stopped.data, stopped.version, stopped.lease_token, stopped.lease_expires_at
+    FROM qa_runs stopped
+    WHERE stopped.target = 'lesson'
+      AND stopped.workspace_id IS NOT NULL
+      AND stopped.stage = 'blocked'
+      AND NOT stopped.has_pending_steps
+      AND stopped.data->>'source' = 'kyron_mcp'
+      AND (
+        stopped.data->>'stopCause' = 'kyron_sign_in'
+        OR (stopped.data->>'stopCause' IS NULL AND stopped.data->>'stageMessage' = ${legacyMessage})
+      )
+      AND stopped.data->>'renderApproval' IS NULL
+      AND stopped.data->>'videoJobId' IS NULL
+      AND (stopped.data->>'completedAt')::TIMESTAMPTZ >= NOW() - MAKE_INTERVAL(days => ${days}::INT)
+      AND (stopped.data->>'createdAt')::TIMESTAMPTZ < ${createdBefore}::TIMESTAMPTZ
+      AND (
+        stopped.data->>'restartClaimedAt' IS NULL
+        OR (stopped.data->>'restartClaimedAt')::TIMESTAMPTZ < NOW() - MAKE_INTERVAL(mins => ${claimMinutes}::INT)
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM qa_runs newer
+        WHERE newer.workspace_id = stopped.workspace_id
+          AND newer.target = 'lesson'
+          AND newer.record_created_at > stopped.record_created_at
+      )
+    ORDER BY (stopped.data->>'completedAt')::TIMESTAMPTZ DESC
+    LIMIT ${limit}
+  `) as RunRow[];
+
+  return rows.map(toStoredRun);
+}
+
 export async function listRunIdsWithPendingWork(limit: number): Promise<string[]> {
   const rows = (await getDatabase()`
     SELECT id

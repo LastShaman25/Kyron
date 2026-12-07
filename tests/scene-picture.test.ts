@@ -44,7 +44,7 @@ vi.mock("@/server/kyron-mcp/service", () => ({
   withKyronWriter: async () => {
     throw new Error("Nothing here writes to Kyron.");
   },
-  hasKyronWriteAccess: async () => false,
+  kyronAccess: async () => "read_only",
 }));
 vi.mock("@/server/identity/current-user", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/identity/current-user")>()),

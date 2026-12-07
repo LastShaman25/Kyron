@@ -10,6 +10,7 @@ import { InlineNotice } from "@/components/ui/inline-notice";
 import { rerunQaRun } from "@/features/qa/api";
 import { formatDateTime, messageFromError } from "@/features/qa/labels";
 import { approvalRows, renderStatus, supportReportText, videoFormatSummary } from "@/features/qa/render-record";
+import { approvalEffect, approvalNeedsKyron } from "@/features/template-review/approval-state";
 import type { QaRunDetailResponse } from "@/types/api";
 
 // The render side of a generated Kyron course on the QA record: the CPE or
@@ -27,6 +28,12 @@ export function QaRenderPanel({
   const run = detail.run;
   const rows = approvalRows(run);
   const status = renderStatus(run);
+  // When the Kyron connection, not a site switch, keeps rendering off, say so.
+  const connectionCause = approvalNeedsKyron(detail)
+    ? "kyron_not_connected"
+    : detail.videoBlockedBy === "kyron_access"
+      ? "kyron_access"
+      : null;
 
   return (
     <Card>
@@ -38,7 +45,9 @@ export function QaRenderPanel({
         <CardDescription>
           {detail.videoRenderingOn
             ? "Video rendering is on for this site: approving the course renders the videos in Kyron and uses Kyron credits."
-            : "Video rendering is off for this site, so approving the course records the approval and renders nothing."}
+            : connectionCause
+              ? approvalEffect(false, connectionCause)
+              : "Video rendering is off for this site, so approving the course records the approval and renders nothing."}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-5 text-sm">

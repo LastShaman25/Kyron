@@ -6,7 +6,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/server/kyron-mcp/service", () => ({
   withKyronReader: vi.fn(),
   withKyronWriter: vi.fn(),
-  hasKyronWriteAccess: async () => false,
+  kyronAccess: async () => "read_only",
 }));
 vi.mock("@/server/qa/repository", () => ({
   findLessonByKyronDraft: vi.fn(),

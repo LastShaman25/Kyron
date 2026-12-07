@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 
+import { finalStageMessage, kyronStopFollowUp } from "@/features/qa/labels";
 import {
   approvalEffect,
+  approvalHeader,
+  approvalNeedsKyron,
   approvalView,
+  awaitsKyronRestart,
   canRenderNow,
   changedAfterApproval,
   renderingOffNotice,
   showsCourse,
+  stoppedForKyronSignIn,
   writeBlockedNotice,
+  writeNoticeFor,
 } from "@/features/template-review/approval-state";
 import {
   formatPageLabel,
@@ -279,11 +285,144 @@ describe("approval on Check content & scenes", () => {
     expect(showsCourse(detail())).toBe(false);
   });
 
-  it("says plainly what approving does on this site", () => {
+  it("says plainly what approving does on this site, and why nothing renders", () => {
     expect(approvalEffect(true)).toBe("Approving renders the videos in Kyron and uses Kyron credits.");
     expect(approvalEffect(false)).toBe(
       "Video rendering is off on this site, so approving records your approval and renders nothing.",
     );
+    expect(approvalEffect(false, "QA_KYRON_VIDEO")).toBe(
+      "Video rendering is off on this site, so approving records your approval and renders nothing.",
+    );
+    // The Kyron connection, not a site switch, keeps it from rendering.
+    // Approving reads the course from Kyron, so without a connection it cannot be saved.
+    expect(approvalEffect(false, "kyron_not_connected")).toBe(
+      "Kyron is not connected, so the course cannot be approved until the admin connects it on the Kyron page.",
+    );
+    expect(approvalEffect(false, "kyron_access")).toBe(
+      "The Kyron connection has no write permission, so approving records your approval and renders nothing.",
+    );
+  });
+
+  it("tells a check stopped for the Kyron sign-in once, until QA works on it again", () => {
+    expect(stoppedForKyronSignIn(detail({ run: { stage: "blocked", stopCause: "kyron_sign_in" } }))).toBe(true);
+    expect(stoppedForKyronSignIn(detail({ pendingStepCount: 1, run: { stopCause: "kyron_sign_in" } }))).toBe(false);
+    expect(stoppedForKyronSignIn(detail({ run: { stage: "blocked", stopCause: null } }))).toBe(false);
+    expect(stoppedForKyronSignIn(detail({ run: { stage: "blocked" } }))).toBe(false);
+  });
+
+  it("says what happens next to a check stopped for the Kyron sign-in, and never promises a restart that will not come", () => {
+    expect(kyronStopFollowUp("on_connect")).toBe(
+      "QA checks the course again by itself once the admin connects Kyron on the Kyron page.",
+    );
+    expect(kyronStopFollowUp("starting")).toBe(
+      "Kyron is connected now, so QA starts the check again by itself within a few minutes.",
+    );
+    expect(kyronStopFollowUp("replaced")).toBe("QA has since started a newer check of this course.");
+    expect(kyronStopFollowUp("run_again")).toBe(
+      "It stopped too long ago to start again by itself: once Kyron is connected, Run QA again checks the course.",
+    );
+    expect(kyronStopFollowUp(null)).toBe("");
+  });
+
+  it("adds the next step to the message of a check stopped for the Kyron sign-in, wherever it is shown", () => {
+    const stopped = (restart: QaRunDetailResponse["kyronRestart"], pendingStepCount = 0) => ({
+      ...detail({ pendingStepCount, run: { stage: "blocked", stopCause: "kyron_sign_in", stageMessage: "QA stopped: Kyron is not connected." } }),
+      kyronRestart: restart,
+    });
+
+    expect(finalStageMessage(stopped("on_connect"))).toBe(
+      "QA stopped: Kyron is not connected. QA checks the course again by itself once the admin connects Kyron on the Kyron page.",
+    );
+    expect(finalStageMessage(stopped(null))).toBe("QA stopped: Kyron is not connected.");
+    // Any other run keeps its own message.
+    expect(finalStageMessage({ ...detail({ run: { stage: "blocked", stageMessage: "Out of budget." } }), kyronRestart: null })).toBe(
+      "Out of budget.",
+    );
+
+    // An open page looks for the new check while one is starting, or has just started.
+    expect(awaitsKyronRestart(stopped("starting"))).toBe(true);
+    expect(awaitsKyronRestart(stopped("replaced"))).toBe(true);
+    expect(awaitsKyronRestart(stopped("on_connect"))).toBe(false);
+    expect(awaitsKyronRestart(stopped("run_again"))).toBe(false);
+  });
+
+  it("says what approving does only while there is something to approve, and says Kyron is not connected once", () => {
+    type Blocks = Partial<Pick<QaRunDetailResponse, "contentWritable" | "writeBlockedBy" | "videoBlockedBy" | "videoRenderingOn">>;
+    const notConnected: Blocks = {
+      contentWritable: false,
+      writeBlockedBy: "kyron_not_connected",
+      videoBlockedBy: "kyron_not_connected",
+      videoRenderingOn: false,
+    };
+    const card = (run: Partial<QaRun>, pendingStepCount = 0, blocks: Blocks = notConnected) => ({
+      ...detail({ pendingStepCount, run, videoRenderingOn: blocks.videoRenderingOn ?? false }),
+      contentWritable: blocks.contentWritable ?? false,
+      writeBlockedBy: blocks.writeBlockedBy ?? null,
+      videoBlockedBy: blocks.videoBlockedBy ?? null,
+    });
+    const NOT_APPROVABLE =
+      "Kyron is not connected, so the course cannot be approved until the admin connects it on the Kyron page.";
+
+    // Waiting for approval: the header says it, and the write notice is not repeated.
+    expect(approvalHeader(card({ renderApproval: approval() }))).toBe(NOT_APPROVABLE);
+    expect(writeNoticeFor(card({ renderApproval: approval() }))).toBeNull();
+    expect(approvalHeader(card({}, 2))).toBe(NOT_APPROVABLE);
+    expect(writeNoticeFor(card({}, 2))).toBeNull();
+
+    // An approved course never reads "cannot be approved".
+    const approved = card({ renderApproval: approval({ status: "approved" }) });
+
+    expect(approvalHeader(approved)).toBeNull();
+    expect(writeNoticeFor(approved)).toBeNull();
+
+    // Stopped for the Kyron sign-in: its own message says it all.
+    const signInStop = card({ stage: "blocked", stopCause: "kyron_sign_in" });
+
+    expect(approvalHeader(signInStop)).toBeNull();
+    expect(writeNoticeFor(signInStop)).toBeNull();
+
+    // Stopped for something else while Kyron is not connected: the notice is the only mention.
+    expect(writeNoticeFor(card({ stage: "blocked" }))).toBe(writeBlockedNotice("kyron_not_connected"));
+
+    // Connected without write permission: the header blames the permission, the notice explains the fixes.
+    const readOnly = card({ renderApproval: approval() }, 0, { writeBlockedBy: "kyron_access", videoBlockedBy: "kyron_access" });
+
+    expect(approvalHeader(readOnly)).toBe(
+      "The Kyron connection has no write permission, so approving records your approval and renders nothing.",
+    );
+    expect(writeNoticeFor(readOnly)).toBe(writeBlockedNotice("kyron_access"));
+
+    // Everything allowed: what approving costs, and no notice.
+    const allowed = card({ renderApproval: approval() }, 0, { contentWritable: true, writeBlockedBy: undefined, videoBlockedBy: undefined, videoRenderingOn: true });
+
+    expect(approvalHeader(allowed)).toBe("Approving renders the videos in Kyron and uses Kyron credits.");
+    expect(writeNoticeFor(allowed)).toBeNull();
+  });
+
+  it("keeps approving off while Kyron is not connected, whichever cause is named", () => {
+    expect(approvalNeedsKyron({ writeBlockedBy: "kyron_not_connected", videoBlockedBy: "kyron_not_connected" })).toBe(true);
+    // A site switch can be named first for rendering; approving still needs Kyron.
+    expect(approvalNeedsKyron({ writeBlockedBy: "kyron_not_connected", videoBlockedBy: "QA_KYRON_VIDEO" })).toBe(true);
+    expect(approvalNeedsKyron({ writeBlockedBy: "kyron_access", videoBlockedBy: "kyron_access" })).toBe(false);
+    expect(approvalNeedsKyron({ writeBlockedBy: "QA_KYRON_WRITES", videoBlockedBy: "QA_KYRON_WRITES" })).toBe(false);
+    expect(approvalNeedsKyron({ writeBlockedBy: null, videoBlockedBy: null })).toBe(false);
+  });
+
+  it("says Kyron is not connected, and never blames a missing permission or a switch for it", () => {
+    expect(writeBlockedNotice("kyron_not_connected")).toBe(
+      "Kyron is not connected, so QA cannot read or fix this course now. The admin connects Kyron on the Kyron page.",
+    );
+    expect(renderingOffNotice("kyron_not_connected")).toBe(
+      "Video rendering is off: Kyron is not connected, so nothing was rendered. Once the admin connects Kyron on the Kyron page, you can render the videos from here.",
+    );
+
+    for (const text of [
+      writeBlockedNotice("kyron_not_connected"),
+      renderingOffNotice("kyron_not_connected"),
+      approvalEffect(false, "kyron_not_connected"),
+    ]) {
+      expect(text).not.toMatch(/write permission|on this site|QA_KYRON/);
+    }
   });
 
   it("names a switch only when a switch stops QA, and otherwise sends the admin to reconnect Kyron", () => {

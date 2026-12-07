@@ -17,10 +17,16 @@ import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
 import { messageFromError } from "@/features/qa/labels";
 import { shouldRefreshOnReturn } from "@/features/shared/live/page-visible";
 import { useOnPageVisible } from "@/features/shared/live/use-live";
-import { changedAfterApproval, showsCourse } from "@/features/template-review/approval-state";
+import {
+  awaitsKyronRestart,
+  changedAfterApproval,
+  showsCourse,
+  stoppedForKyronSignIn,
+} from "@/features/template-review/approval-state";
 import { ApprovalCard } from "@/features/template-review/components/approval-card";
 import { CourseReview } from "@/features/template-review/components/course-review";
 import { CourseStepBar } from "@/features/template-review/components/course-step-bar";
+import { RerunButton } from "@/features/template-review/components/rerun-button";
 import { TemplateContent } from "@/features/template-review/components/template-content";
 import { useCourseReview } from "@/features/template-review/hooks/use-course-review";
 import { anchorFromHash, reportTopics } from "@/features/template-review/report";
@@ -30,6 +36,8 @@ import { draftWorkLocation } from "@/lib/work-location";
 import type { DraftWorkspace, QaRunDetailResponse } from "@/types/api";
 
 const WAIT_FOR_RUN_MS = 15_000;
+// How often an open page looks for the check QA starts again by itself.
+const WAIT_FOR_RESTART_MS = 20_000;
 
 // Steps 3–5 for the workspace owner: Kyron builds the course and QA checks
 // and fixes its content and scene setup, the owner checks the course content
@@ -89,6 +97,21 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
 
     return () => window.clearTimeout(timer);
   }, [checkNow, generated, lesson, qaRefreshKey]);
+
+  // Kyron was connected after this check stopped for the Kyron sign-in, so QA
+  // starts it again by itself (or already has): look for the new check now
+  // and then, so the page does not keep offering Run QA again on the old one.
+  const restartDue = lesson !== null && awaitsKyronRestart(lesson);
+
+  useEffect(() => {
+    if (!restartDue) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => setQaRefreshKey((key) => key + 1), WAIT_FOR_RESTART_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [restartDue, qaRefreshKey]);
 
   // Coming back to the tab looks at once instead of waiting out the timer.
   useOnPageVisible(() => {
@@ -238,13 +261,15 @@ function ReviewBody({
 
   // While QA works, the approval card says so; the course appears once QA
   // asks for the approval, as the copy QA asked about. A finished check with
-  // no approval step (pasted content) keeps showing the scenes QA checked.
+  // no approval step (pasted content) keeps showing the scenes QA checked. A
+  // check stopped for the Kyron sign-in is told, with Run QA again, in the
+  // approval card alone.
   return (
     <>
       <ApprovalCard detail={lesson} nextCheckAt={nextCheckAt} onChanged={onApprovalChange} onRerun={onRerun} />
       {showsCourse(lesson) ? (
         <CourseContent detail={lesson} />
-      ) : lesson.pendingStepCount > 0 ? null : stopped ? (
+      ) : lesson.pendingStepCount > 0 || stoppedForKyronSignIn(lesson) ? null : stopped ? (
         <StoppedRun detail={lesson} onRerun={onRerun} />
       ) : (
         <TemplateContent detail={lesson} topics={reportTopics(lesson)} />
@@ -336,22 +361,6 @@ function useScrollToHash(ready: boolean) {
 // connected, or QA ran out of budget): say so and offer a fresh check. The
 // approval card above gives QA's reason.
 function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun: (runId: string) => Promise<void> }) {
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function rerun() {
-    setWorking(true);
-    setError(null);
-
-    try {
-      await onRerun(detail.run.id);
-    } catch (rerunError) {
-      setError(messageFromError(rerunError, "QA could not be started again."));
-    } finally {
-      setWorking(false);
-    }
-  }
-
   return (
     <InlineNotice tone="error">
       <span className="grid gap-2">
@@ -361,13 +370,7 @@ function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun:
             : "QA could not read the course from Kyron."}{" "}
           Running QA again checks the course again and asks for your approval when it is done.
         </span>
-        {error ? <span>{error}</span> : null}
-        <span>
-          <Button disabled={working} onClick={() => void rerun()} size="sm" type="button" variant="outline">
-            {working ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : null}
-            Run QA again
-          </Button>
-        </span>
+        <RerunButton onRerun={onRerun} runId={detail.run.id} />
       </span>
     </InlineNotice>
   );

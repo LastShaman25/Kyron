@@ -921,8 +921,20 @@ export type QaRunTarget = "course_setup" | "lesson";
 export type QaContentSourceKind = "manual" | "kyron_mcp" | "workspace_setup";
 
 // Why QA may not write to or render a Kyron course: the site switch that
-// stops it (named), or a Kyron connection without write permission.
-export type QaKyronBlock = "QA_KYRON_WRITES" | "QA_KYRON_VIDEO" | "kyron_access";
+// stops it (named), no Kyron connection at all, or a Kyron connection
+// without write permission.
+export type QaKyronBlock = "QA_KYRON_WRITES" | "QA_KYRON_VIDEO" | "kyron_not_connected" | "kyron_access";
+
+// Why a run stopped, when connecting Kyron lets it start again: Kyron was
+// not connected, or its saved sign-in no longer worked.
+export type QaStopCause = "kyron_sign_in";
+
+// What happens next to a check stopped for the Kyron sign-in. on_connect:
+// it starts again by itself once the admin connects Kyron; starting: Kyron
+// was connected since, and QA starts it again within minutes; replaced: a
+// newer check of the course exists; run_again: it stopped too long ago to
+// start by itself, so a person uses Run QA again.
+export type QaKyronRestart = "on_connect" | "starting" | "replaced" | "run_again";
 
 export type QaLessonSnapshot = {
   id: string;
@@ -1149,6 +1161,8 @@ export type QaRun = {
   busySince?: string | null;
   // The step at the head of the queue, or null when nothing is queued.
   currentStep?: QaStepKind | null;
+  // Set on a stopped run that connecting Kyron starts again; null otherwise.
+  stopCause?: QaStopCause | null;
 };
 
 export type QaVideoFormatResult = {
@@ -1243,6 +1257,9 @@ export type QaRunDetailResponse = {
   // without video.
   videoRenderingOn: boolean;
   videoBlockedBy: QaKyronBlock | null;
+  // For a check stopped for the Kyron sign-in (run.stopCause), what happens
+  // next; null for every other run.
+  kyronRestart: QaKyronRestart | null;
   criteria: QaRubricCriterion[];
   // Newest first: the version history of this run's lesson and target.
   versions: QaContentVersion[];

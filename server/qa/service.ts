@@ -10,6 +10,8 @@ import { canReviewTeamWork } from "@/lib/roles";
 import { paginationMeta, type PageRequest } from "@/server/http/pagination";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { readScenePicture, type ReviewPicture } from "@/server/kyron-content/scene-picture";
+import { KYRON_NOT_CONNECTED_MESSAGE } from "@/server/kyron-mcp/errors";
+import { savedKyronSignIn } from "@/server/kyron-mcp/service";
 import { logEvent } from "@/server/logging/writer";
 import { ensureProductionJob } from "@/server/production/service";
 import { applyVideoFormatForLesson, describeFormatResult } from "@/server/video-formats/apply";
@@ -35,6 +37,7 @@ import type {
   QaRun,
   QaRunDetailResponse,
   QaRunSummary,
+  QaKyronRestart,
   QaSeverity,
   QaVideoFormatResult,
   QaWorkspaceQaResponse,
@@ -42,6 +45,8 @@ import type {
 
 import { resolveContentSource, videoOffReason } from "./content-sources";
 import { recordDefect } from "./defects";
+import { describeError } from "./errors";
+import { publicStageMessage, stopCauseOf } from "./kyron-sign-in";
 import { headStepStatus, processNextStep, renderBudgetProblem, startQaRun } from "./pipeline";
 import {
   attachSnapshotReview,
@@ -53,6 +58,7 @@ import {
   getRun,
   getSnapshot,
   hasKyronLessonRun,
+  listChecksStoppedForKyronSignIn,
   listContentVersions,
   listLessons,
   listRuns,
@@ -430,7 +436,7 @@ export async function listRunSummaries(user: CurrentUser): Promise<QaRunSummary[
     source: run.source,
     target: run.target,
     stage: run.stage,
-    stageMessage: run.stageMessage,
+    stageMessage: publicStageMessage(run),
     domain: run.domain,
     workspaceId: run.workspaceId,
     title: lessons.find((lesson) => lesson.id === run.lessonId)?.title ?? "Untitled draft",
@@ -959,7 +965,7 @@ export function toPublicRun(run: StoredQaRun): QaRun {
     rubricApproved: run.rubricApproved,
     source: run.source,
     stage: run.stage,
-    stageMessage: run.stageMessage,
+    stageMessage: publicStageMessage(run),
     checks: run.checks,
     findings: run.findings,
     humanChecks: run.humanChecks,
@@ -980,7 +986,138 @@ export function toPublicRun(run: StoredQaRun): QaRun {
     stageSince: run.stageSince ?? run.updatedAt,
     busySince: run.busySince !== undefined ? run.busySince : run.pendingSteps.length > 0 ? run.updatedAt : null,
     currentStep: run.pendingSteps[0]?.kind ?? null,
+    stopCause: stopCauseOf(run),
   };
+}
+
+// How long after it stopped a Kyron check still starts again by itself once
+// Kyron is connected, and how long a pass's claim on one keeps other passes off.
+const KYRON_RESTART_DAYS = 7;
+const RESTART_CLAIM_MINUTES = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// What happens next to a check stopped for the Kyron sign-in, with the same
+// rules as restartChecksStoppedForKyronSignIn; null for any other run.
+async function kyronRestartFor(run: StoredQaRun): Promise<QaKyronRestart | null> {
+  if (stopCauseOf(run) !== "kyron_sign_in") {
+    return null;
+  }
+
+  if (run.workspaceId && (await getLatestWorkspaceRun(run.workspaceId, "lesson"))?.id !== run.id) {
+    return "replaced";
+  }
+
+  if (Date.now() - Date.parse(run.completedAt ?? run.updatedAt) > KYRON_RESTART_DAYS * DAY_MS) {
+    return "run_again";
+  }
+
+  const signIn = await savedKyronSignIn();
+
+  return signIn && Date.parse(run.createdAt) < Date.parse(signIn.connectedAt) ? "starting" : "on_connect";
+}
+
+// Kyron checks that stopped only because the Kyron sign-in was missing or no
+// longer worked start again, as "Run QA again" would, once Kyron has been
+// connected since they began: within a week of stopping, never approved, and
+// still their course's latest check. A check that began after the last
+// connect is left (its sign-in failed after it), so a sign-in that fails can
+// start each course again at most once. Runs right after Connect Kyron and on
+// every worker tick, which picks up what an earlier pass left. Starts at most
+// `limit`, and none once `deadline` has passed: each start applies the
+// course's video format in Kyron, which can take a while. Nothing renders: a
+// render still waits for a person's approval.
+export async function restartChecksStoppedForKyronSignIn({
+  deadline,
+  limit,
+}: {
+  deadline: number;
+  limit: number;
+}): Promise<{ started: number; left: number }> {
+  const signIn = await savedKyronSignIn();
+
+  if (!signIn) {
+    return { started: 0, left: 0 };
+  }
+
+  const stopped = await listChecksStoppedForKyronSignIn({
+    claimMinutes: RESTART_CLAIM_MINUTES,
+    createdBefore: signIn.connectedAt,
+    days: KYRON_RESTART_DAYS,
+    legacyMessage: KYRON_NOT_CONNECTED_MESSAGE,
+    limit,
+  });
+  let started = 0;
+  let left = 0;
+
+  for (const run of stopped) {
+    if (Date.now() >= deadline) {
+      left += 1;
+      continue;
+    }
+
+    try {
+      const [lesson, latest] = await Promise.all([
+        getLesson(run.lessonId),
+        run.workspaceId ? getLatestWorkspaceRun(run.workspaceId, "lesson") : Promise.resolve(null),
+      ]);
+
+      // Started again meanwhile ("Run QA again", another tab, another pass).
+      if (!lesson || latest?.id !== run.id) {
+        continue;
+      }
+
+      // Claimed first: a pass running at the same time (the worker, another
+      // sign-in) finds the claim and skips the course. Writes are checked
+      // against the run's version, so only one claim can win.
+      const claimed = await updateRun(run.id, (current) =>
+        restartClaimed(current) ? null : { ...current, restartClaimedAt: new Date().toISOString() },
+      );
+
+      if (!claimed) {
+        continue;
+      }
+
+      const fresh = await startKyronLessonRun(lesson, signIn.connectedBy);
+
+      await updateRun(fresh.id, (current) =>
+        appendEvent(
+          current,
+          "info",
+          `Started by itself because ${signIn.connectedBy} connected Kyron after the previous check stopped without it.`,
+        ),
+      );
+      await updateRun(run.id, (current) =>
+        appendEvent(current, "info", `Kyron was connected, so QA started this course's check again (run ${fresh.id}).`),
+      );
+      started += 1;
+    } catch (error) {
+      await logEvent({
+        category: "qa",
+        event: "qa.restart_failed",
+        level: "warn",
+        message: `QA could not start the check again after Kyron was connected: ${describeError(error)}`,
+        qaRunId: run.id,
+        workspaceId: run.workspaceId,
+      });
+    }
+  }
+
+  if (started > 0 || left > 0) {
+    await logEvent({
+      category: "qa",
+      event: "qa.restarted_after_kyron_connect",
+      message: `Kyron is connected, so QA started again on ${started} course${started === 1 ? "" : "s"} whose check had stopped without it${left > 0 ? `; ${left} more start on the next worker ticks` : ""}.`,
+    });
+  }
+
+  return { started, left };
+}
+
+// Another pass claimed this stopped check a short while ago.
+function restartClaimed(run: StoredQaRun): boolean {
+  return Boolean(
+    run.restartClaimedAt && Date.now() - Date.parse(run.restartClaimedAt) < RESTART_CLAIM_MINUTES * 60_000,
+  );
 }
 
 async function startSetupQa({
@@ -1094,6 +1231,7 @@ async function toDetail(run: StoredQaRun): Promise<QaRunDetailResponse> {
     mediaUploadAvailable: mediaUploadAvailable(),
     videoRenderingOn: source.supportsVideo,
     videoBlockedBy: source.videoBlockedBy,
+    kyronRestart: await kyronRestartFor(run),
     criteria: rubric.criteria.filter((criterion) => criterion.target === run.target),
     versions: versions.items,
   };

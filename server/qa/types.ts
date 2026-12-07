@@ -58,6 +58,9 @@ export type StoredQaRun = QaRun & {
   // minor findings only in the first round and stop retrying after a cap, so
   // fix-and-recheck can never loop.
   revisionRounds?: number;
+  // When a pass started this stopped check again after Kyron was connected:
+  // a pass running at the same time skips it, so a course gets one new check.
+  restartClaimedAt?: string | null;
 };
 
 // What a content source keeps between the status checks of one render. For

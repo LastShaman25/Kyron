@@ -6,10 +6,11 @@ import {
   PermissionDeniedError,
 } from "openai";
 
-import { KyronMcpError } from "@/server/kyron-mcp/errors";
+import { KyronMcpError, KyronNotConnectedError } from "@/server/kyron-mcp/errors";
 import { redactSecrets } from "@/server/logging/redact";
 
 import { ContentSourceUnavailableError } from "./content-sources";
+import { KYRON_NOT_CONNECTED_STOP, KYRON_SIGN_IN_BROKEN_STOP } from "./kyron-sign-in";
 
 const MAX_MESSAGE_LENGTH = 300;
 
@@ -36,6 +37,17 @@ export function configurationProblem(error: unknown): string | null {
   }
 
   return null;
+}
+
+// Why a Kyron check stopped when the Kyron sign-in is missing or no longer
+// works, in words for whoever reads the page (the details, which may say
+// "Connect Kyron again", go on the QA record); null for other errors.
+export function kyronSignInStop(error: unknown): string | null {
+  if (!(error instanceof KyronMcpError) || error.code !== "KYRON_MCP_NOT_CONNECTED") {
+    return null;
+  }
+
+  return error instanceof KyronNotConnectedError ? KYRON_NOT_CONNECTED_STOP : KYRON_SIGN_IN_BROKEN_STOP;
 }
 
 // The step's last attempt never finished: the function was stopped (Vercel's

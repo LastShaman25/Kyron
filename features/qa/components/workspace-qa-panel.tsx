@@ -19,7 +19,7 @@ import { SeverityBadge, StageBadge } from "@/features/qa/components/qa-badges";
 import { QaLiveStatus } from "@/features/qa/components/qa-live-status";
 import { canApplySuggestion, findingOutcome } from "@/features/qa/finding-outcome";
 import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
-import { ACTIVE_STAGES, messageFromError } from "@/features/qa/labels";
+import { ACTIVE_STAGES, finalStageMessage, messageFromError } from "@/features/qa/labels";
 import type { StepLessonRun } from "@/features/template-review/steps";
 import { qaSetupValues, type QaSetupValues } from "@/lib/course-setup-changes";
 import type { DraftWorkspace, QaFinding, QaRunDetailResponse, QaWorkspaceQaResponse } from "@/types/api";
@@ -440,7 +440,7 @@ function RunSummary({
         <QaLiveStatus active className="text-muted-foreground" nextCheckAt={nextCheckAt} run={detail.run} />
       ) : (
         <>
-          <p className="text-muted-foreground">{detail.run.stageMessage}</p>
+          <p className="text-muted-foreground">{finalStageMessage(detail)}</p>
           <QaLiveStatus active={false} nextCheckAt={null} run={detail.run} />
         </>
       )}

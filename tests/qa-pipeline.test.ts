@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { KyronMcpError } from "@/server/kyron-mcp/errors";
+import { KyronMcpError, KyronNotConnectedError } from "@/server/kyron-mcp/errors";
 import { ContentConflictError, RenderNotSentError } from "@/server/qa/content-errors";
 import type { LessonContentSource, VideoJobStatus, VideoPollState } from "@/server/qa/content-sources";
 import type { EvaluationInput, EvaluationOutput } from "@/server/qa/evaluators/types";
@@ -26,6 +26,9 @@ const mocks = vi.hoisted(() => ({
   realStructural: false,
   // Thrown by every call of the revision agent while set.
   reviseError: null as string | null,
+  // The saved Kyron sign-in (null: Kyron is not connected). Kyron's own
+  // tools still refuse every call: only the saved record is faked.
+  signIn: null as null | { access: "write" | "read_only"; connectedAt: string; connectedBy: string },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -40,12 +43,17 @@ vi.mock("@/server/drafts/workspaces/repository", () => ({
 }));
 vi.mock("@/server/qa/workspace-references", () => ({ loadWorkspaceReferences: vi.fn(async () => []) }));
 vi.mock("@/server/kyron-mcp/service", async () => {
-  const { KyronMcpError } = await import("@/server/kyron-mcp/errors");
+  const { KyronNotConnectedError } = await import("@/server/kyron-mcp/errors");
   const notConnected = async () => {
-    throw new KyronMcpError("KYRON_MCP_NOT_CONNECTED", "Kyron is not connected. Use Connect Kyron first.");
+    throw new KyronNotConnectedError();
   };
 
-  return { withKyronReader: notConnected, withKyronWriter: notConnected, hasKyronWriteAccess: async () => false };
+  return {
+    withKyronReader: notConnected,
+    withKyronWriter: notConnected,
+    kyronAccess: async () => mocks.signIn?.access ?? "not_connected",
+    savedKyronSignIn: async () => mocks.signIn,
+  };
 });
 vi.mock("@/server/production/service", () => ({
   courseBudgetProblem: async () => {
@@ -161,6 +169,7 @@ vi.mock("@/server/qa/revision-agent", async (importOriginal) => {
 });
 
 import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
+import { logEvent } from "@/server/logging/writer";
 import { buildSetupPacket } from "@/server/qa/course-setup-fields";
 import { driveQaRunsUntil, processNextStep, startQaRun } from "@/server/qa/pipeline";
 import * as repository from "@/server/qa/repository";
@@ -173,9 +182,11 @@ import {
   getQaMetrics,
   getRunDetail,
   listEscalations,
+  listRunSummaries,
   QaConflictError,
   QaSubmissionGateError,
   QaValidationError,
+  restartChecksStoppedForKyronSignIn,
 } from "@/server/qa/service";
 import { buildSnapshot, readActivityField, reviewFingerprint, writeActivityField } from "@/server/qa/snapshot";
 
@@ -221,6 +232,7 @@ beforeEach(() => {
   mocks.videoStatuses = [];
   mocks.realStructural = false;
   mocks.reviseError = null;
+  mocks.signIn = null;
 });
 
 afterEach(() => {
@@ -550,6 +562,120 @@ describe("generated-lesson QA", () => {
 
     expect(finished.stage).toBe("blocked");
     expect(finished.stageMessage).toContain("Kyron is not connected");
+  });
+
+  it("marks a check stopped because Kyron is not connected, so connecting Kyron starts it again", async () => {
+    const run = await startQaRun({
+      createdBy: "Course launcher",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    const finished = await runToCompletion(run.id);
+
+    // Only the cause is kept: what happens next depends on later events.
+    expect(finished).toMatchObject({
+      stage: "blocked",
+      stopCause: "kyron_sign_in",
+      stageMessage: "QA stopped: Kyron is not connected.",
+    });
+
+    const detail = await getRunDetail(run.id, user);
+
+    expect(detail.run.stopCause).toBe("kyron_sign_in");
+    expect(detail.kyronRestart).toBe("on_connect");
+    // Not a missing write permission: there is no connection at all.
+    expect(detail).toMatchObject({ writeBlockedBy: "kyron_not_connected", videoBlockedBy: "kyron_not_connected" });
+  });
+
+  it("says what happens next to a check stopped for the Kyron sign-in, from the current state", async () => {
+    const run = await startQaRun({
+      createdBy: "Course launcher",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    const stopped = await runToCompletion(run.id);
+    const stoppedAt = Date.parse(stopped.completedAt!);
+    const restart = async () => (await getRunDetail(run.id, user)).kyronRestart;
+
+    // A sign-in made before the check began is the one that failed: it needs a new one.
+    mocks.signIn = { access: "write", connectedAt: new Date(stoppedAt - 60_000).toISOString(), connectedBy: "Admin" };
+    expect(await restart()).toBe("on_connect");
+
+    // Connected since: QA starts the check again by itself.
+    mocks.signIn = { access: "write", connectedAt: new Date(stoppedAt + 60_000).toISOString(), connectedBy: "Admin" };
+    expect(await restart()).toBe("starting");
+
+    // More than a week after the stop, only Run QA again starts it.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(stoppedAt + 8 * 24 * 60 * 60 * 1000);
+
+    try {
+      expect(await restart()).toBe("run_again");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Once a newer check of the course exists, this one says so.
+    await startQaRun({
+      createdBy: "Tester",
+      lesson: (await repository.getLesson(stopped.lessonId))!,
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    expect(await restart()).toBe("replaced");
+  });
+
+  it("names a saved sign-in that no longer works, and marks that stop too", async () => {
+    fakeKyronSource(fixedPacket());
+    (mocks.kyronSource as { readLesson: () => Promise<never> }).readLesson = async () => {
+      throw new KyronMcpError("KYRON_MCP_NOT_CONNECTED", "The Kyron sign-in expired. Connect Kyron again.");
+    };
+
+    const run = await startQaRun({
+      createdBy: "Course launcher",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+
+    const finished = await runToCompletion(run.id);
+
+    // Staff read the cause; Kyron's own words ("Connect Kyron again", for the
+    // admin) go on the QA record.
+    expect(finished).toMatchObject({
+      stage: "blocked",
+      stopCause: "kyron_sign_in",
+      stageMessage: "QA stopped: the Kyron sign-in no longer works.",
+    });
+    expect(finished.events.map((event) => event.message)).toContain(
+      "Details: The Kyron sign-in expired. Connect Kyron again.",
+    );
+  });
+
+  it("does not mark a stop that connecting Kyron would not lift", async () => {
+    fakeKyronSource(fixedPacket());
+    (mocks.kyronSource as { readLesson: () => Promise<never> }).readLesson = async () => {
+      throw new KyronMcpError("KYRON_MCP_NOT_CONFIGURED", "KYRON_OAUTH_CLIENT_ID is not set.");
+    };
+
+    const run = await startQaRun({
+      createdBy: "Course launcher",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    const finished = await runToCompletion(run.id);
+
+    expect(finished).toMatchObject({ stage: "blocked", stageMessage: "KYRON_OAUTH_CLIENT_ID is not set." });
+    expect(finished.stopCause ?? null).toBeNull();
+    expect((await getRunDetail(run.id, user)).run.stopCause).toBeNull();
   });
 
   it("proposes fixes for pasted lesson content without changing it", async () => {
@@ -1184,7 +1310,7 @@ describe("generated-lesson QA", () => {
     await runToCompletion(run.id);
     await approveRender(run.id, user);
     (mocks.kyronSource as { requestVideo: () => Promise<string> }).requestVideo = async () => {
-      throw new KyronMcpError("KYRON_MCP_NOT_CONNECTED", "Kyron is not connected. Use Connect Kyron first.");
+      throw new KyronNotConnectedError();
     };
 
     const finished = await runToCompletion(run.id);
@@ -1193,6 +1319,11 @@ describe("generated-lesson QA", () => {
     expect(finished.stage).toBe("blocked");
     expect(finished.videoRequestStartedAt ?? null).toBeNull();
     expect(finished.videoRequests ?? 0).toBe(0);
+    // An approved check is not started again by itself, which would drop the
+    // approval: the person chooses Run QA again once the admin connects Kyron.
+    expect(finished.stopCause ?? null).toBeNull();
+    expect(finished.stageMessage).toBe("QA stopped: Kyron is not connected. The admin connects Kyron on the Kyron page.");
+    expect((await getRunDetail(run.id, user)).run.stopCause).toBeNull();
   });
 
   it("stops after a second try when a status check keeps failing for good", async () => {
@@ -2503,6 +2634,17 @@ describe("a revision round stopped by a failed write", () => {
     expect(finished.stage).toBe("awaiting_approval");
   });
 
+  it("still sends the course to the person's check when the Kyron sign-in lapses during QA's own minor fixes", async () => {
+    fakeKyronSource(course([TYPO, TYPO]), { writeErrors: [new KyronNotConnectedError()] });
+
+    const finished = await runToCompletion((await startKyronRun()).id);
+
+    // Not stopped and marked for a restart: the minor fixes were QA's own.
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(finished.stopCause ?? null).toBeNull();
+    expect(finished.findings.some((finding) => finding.escalationReason?.startsWith("Not applied: Kyron is not connected"))).toBe(true);
+  });
+
   it("stops instead of asking for approval when the course cannot be read back after QA wrote to it", async () => {
     const kyron = fakeKyronSource(course([TYPO, TYPO]));
     const run = await startKyronRun();
@@ -2781,6 +2923,224 @@ async function stepKindsToCompletion(runId: string) {
 
   throw new Error("Run did not finish within 60 steps.");
 }
+
+describe("starting checks again once Kyron is connected", () => {
+  // A Kyron check of the workspace's course that stopped because Kyron is not connected.
+  async function stoppedCheck(workspaceId: string) {
+    const run = await startQaRun({
+      createdBy: "Course launcher",
+      lesson: await saveLesson(workspaceId),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+
+    return runToCompletion(run.id);
+  }
+
+  // The admin connects Kyron now, after every check stopped so far.
+  function connectKyron(at = Date.now() + 1) {
+    mocks.signIn = { access: "write", connectedAt: new Date(at).toISOString(), connectedBy: "Admin" };
+  }
+
+  function restart(options: { deadline?: number; limit?: number } = {}) {
+    return restartChecksStoppedForKyronSignIn({ deadline: Date.now() + 60_000, limit: 20, ...options });
+  }
+
+  beforeEach(() => {
+    // No workspace, so no video format is applied when a check starts.
+    vi.mocked(getDraftWorkspaceById).mockResolvedValue(null);
+  });
+
+  it("starts nothing while Kyron is not connected", async () => {
+    await stoppedCheck("ws-1");
+
+    expect(await restart()).toEqual({ started: 0, left: 0 });
+  });
+
+  it("starts each check that stopped before Kyron was connected, once, as Run QA again would", async () => {
+    const stopped = [await stoppedCheck("ws-1"), await stoppedCheck("ws-2")];
+
+    connectKyron();
+    expect(await restart()).toEqual({ started: 2, left: 0 });
+
+    for (const run of stopped) {
+      const latest = await repository.getLatestWorkspaceRun(run.workspaceId!, "lesson");
+
+      expect(latest?.id).not.toBe(run.id);
+      expect(latest).toMatchObject({ source: "kyron_mcp", target: "lesson", createdBy: "Admin" });
+      expect(latest!.pendingSteps.length).toBeGreaterThan(0);
+      expect(latest!.events.map((event) => event.message)).toContain(
+        "Started by itself because Admin connected Kyron after the previous check stopped without it.",
+      );
+      expect((await repository.getRun(run.id))!.events.map((event) => event.message)).toContain(
+        `Kyron was connected, so QA started this course's check again (run ${latest!.id}).`,
+      );
+    }
+
+    expect(vi.mocked(logEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "qa.restarted_after_kyron_connect",
+        message: "Kyron is connected, so QA started again on 2 courses whose check had stopped without it.",
+      }),
+    );
+
+    // The next pass (a worker tick) finds the fresh checks running, and starts nothing.
+    expect(await restart()).toEqual({ started: 0, left: 0 });
+  });
+
+  it("leaves a check that began after the saved sign-in was made: only a new sign-in starts it", async () => {
+    const stoppedAt = Date.parse((await stoppedCheck("ws-1")).completedAt!);
+
+    // The saved sign-in is older than the check, so it is the one that failed.
+    connectKyron(stoppedAt - 60_000);
+    expect(await restart()).toEqual({ started: 0, left: 0 });
+
+    connectKyron();
+    expect(await restart()).toEqual({ started: 1, left: 0 });
+  });
+
+  it("leaves a check alone once a newer check of the course followed it", async () => {
+    const stopped = await stoppedCheck("ws-1");
+    const newer = await startQaRun({
+      createdBy: "Tester",
+      lesson: (await repository.getLesson(stopped.lessonId))!,
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+
+    connectKyron();
+    expect(await restart()).toEqual({ started: 0, left: 0 });
+    expect((await repository.getLatestWorkspaceRun("ws-1", "lesson"))?.id).toBe(newer.id);
+  });
+
+  it("starts at most the limit, none once the deadline has passed, and leaves the rest to the next pass", async () => {
+    await stoppedCheck("ws-1");
+    await stoppedCheck("ws-2");
+    await stoppedCheck("ws-3");
+    connectKyron();
+
+    expect(await restart({ limit: 1 })).toEqual({ started: 1, left: 0 });
+    expect(await restart({ deadline: Date.now() - 1 })).toEqual({ started: 0, left: 2 });
+    expect(vi.mocked(logEvent)).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: "qa.restarted_after_kyron_connect",
+        message: "Kyron is connected, so QA started again on 0 courses whose check had stopped without it; 2 more start on the next worker ticks.",
+      }),
+    );
+    expect(await restart()).toEqual({ started: 2, left: 0 });
+  });
+
+  it("starts nothing for a check stopped for another reason, or stopped more than a week ago", async () => {
+    fakeKyronSource(fixedPacket());
+    (mocks.kyronSource as { readLesson: () => Promise<never> }).readLesson = async () => {
+      throw new KyronMcpError("KYRON_MCP_NOT_CONFIGURED", "KYRON_OAUTH_CLIENT_ID is not set.");
+    };
+    await stoppedCheck("ws-1");
+    mocks.kyronSource = null;
+    await stoppedCheck("ws-2");
+    connectKyron();
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
+
+    try {
+      expect(await restart()).toEqual({ started: 0, left: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Within the week, only the check that stopped for the sign-in starts again.
+    expect(await restart()).toEqual({ started: 1, left: 0 });
+  });
+
+  it("starts a check that stopped before the cause was recorded, told by its message, and words it as a new one", async () => {
+    const stopped = await stoppedCheck("ws-1");
+
+    await repository.updateRun(stopped.id, (run) => ({
+      ...run,
+      stopCause: undefined,
+      stageMessage: "Kyron is not connected. Use Connect Kyron first.",
+    }));
+
+    // "Use Connect Kyron first" is for the admin only; the owner reads the new
+    // wording, on the check page and on the Checks list.
+    expect((await getRunDetail(stopped.id, user)).run).toMatchObject({
+      stopCause: "kyron_sign_in",
+      stageMessage: "QA stopped: Kyron is not connected.",
+    });
+    expect((await listRunSummaries(user)).find((summary) => summary.id === stopped.id)?.stageMessage).toBe(
+      "QA stopped: Kyron is not connected.",
+    );
+
+    connectKyron();
+    expect(await restart()).toEqual({ started: 1, left: 0 });
+  });
+
+  it("never starts an approved check again by itself, whatever its message", async () => {
+    const stopped = await stoppedCheck("ws-1");
+    const approval = {
+      status: "approved" as const,
+      requestedAt: stopped.completedAt!,
+      snapshotId: null,
+      decidedBy: "Tester",
+      decidedAt: stopped.completedAt!,
+      rendersAllowed: 2,
+    };
+
+    // As a check stopped before this change, when its render was refused.
+    await repository.updateRun(stopped.id, (run) => ({
+      ...run,
+      stopCause: undefined,
+      stageMessage: "Kyron is not connected. Use Connect Kyron first.",
+      renderApproval: approval,
+    }));
+
+    const detail = await getRunDetail(stopped.id, user);
+
+    expect(detail.run.stopCause).toBeNull();
+    // Worded for staff, without "Use Connect Kyron first", and without a promise.
+    expect(detail.run.stageMessage).toBe("QA stopped: Kyron is not connected. The admin connects Kyron on the Kyron page.");
+    expect(detail.kyronRestart).toBeNull();
+
+    connectKyron();
+    expect(await restart()).toEqual({ started: 0, left: 0 });
+  });
+
+  it("starts a check that began before Kyron was connected, even if it stopped just after", async () => {
+    const stopped = await stoppedCheck("ws-1");
+    const now = Date.now();
+
+    // Its read found no sign-in a moment before the admin's was saved.
+    await repository.updateRun(stopped.id, (run) => ({
+      ...run,
+      createdAt: new Date(now - 60_000).toISOString(),
+      completedAt: new Date(now).toISOString(),
+    }));
+    connectKyron(now - 30_000);
+
+    expect((await getRunDetail(stopped.id, user)).kyronRestart).toBe("starting");
+    expect(await restart()).toEqual({ started: 1, left: 0 });
+  });
+
+  it("skips a check another pass has just claimed, and takes it over once the claim is old", async () => {
+    const stopped = await stoppedCheck("ws-1");
+
+    connectKyron();
+    await repository.updateRun(stopped.id, (run) => ({ ...run, restartClaimedAt: new Date().toISOString() }));
+    expect(await restart()).toEqual({ started: 0, left: 0 });
+    expect((await repository.getLatestWorkspaceRun("ws-1", "lesson"))?.id).toBe(stopped.id);
+
+    // That pass never got to start it (it was stopped, say): another takes over.
+    await repository.updateRun(stopped.id, (run) => ({
+      ...run,
+      restartClaimedAt: new Date(Date.now() - 11 * 60_000).toISOString(),
+    }));
+    expect(await restart()).toEqual({ started: 1, left: 0 });
+    expect((await repository.getRun(stopped.id))!.restartClaimedAt).toBeTruthy();
+  });
+});
 
 async function runToCompletion(runId: string) {
   for (let step = 0; step < 60; step += 1) {

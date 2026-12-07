@@ -6,7 +6,7 @@ import {
 } from "@/server/drafts/workspaces/repository";
 import { getKyronLessonCollection } from "@/server/kyron/client";
 import { mapCourseReview } from "@/server/kyron-content/course-review";
-import { hasKyronWriteAccess } from "@/server/kyron-mcp/service";
+import { type KyronAccess, kyronAccess } from "@/server/kyron-mcp/service";
 import { repairFormatPagesForRender } from "@/server/video-formats/setup";
 import type { DraftWorkspace, QaContentSourceKind, QaKyronBlock, QaLesson } from "@/types/api";
 
@@ -113,9 +113,7 @@ export async function resolveContentSource(
       // choice, and reconnecting Kyron would not lift it.
       const writeBlockedBy: QaKyronBlock | null = !allowedFor(lesson, "QA_KYRON_WRITES")
         ? "QA_KYRON_WRITES"
-        : (await hasKyronWriteAccess())
-          ? null
-          : "kyron_access";
+        : connectionBlock(await kyronAccess());
 
       // Rendering needs writes too. Even when allowed, nothing renders until a
       // person approves the course's content and scenes.
@@ -127,16 +125,39 @@ export async function resolveContentSource(
   }
 }
 
+function connectionBlock(access: KyronAccess): QaKyronBlock | null {
+  switch (access) {
+    case "write":
+      return null;
+    case "read_only":
+      return "kyron_access";
+    case "not_connected":
+      return "kyron_not_connected";
+  }
+}
+
 // Why a Kyron course is not rendered, in a sentence that sends the admin to
-// the right fix: a site switch, or reconnecting Kyron.
+// the right fix: a site switch, or connecting Kyron.
 export function videoOffReason(cause: QaKyronBlock | null): string {
-  return cause === "kyron_access"
-    ? `Video rendering is off: ${NO_KYRON_WRITE_ACCESS}`
+  const connection = kyronConnectionProblem(cause);
+
+  return connection
+    ? `Video rendering is off: ${connection}`
     : `Video rendering is turned off${cause ? ` on this site (${cause})` : ""}.`;
 }
 
-const NO_KYRON_WRITE_ACCESS =
-  "the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.";
+// The Kyron connection's part in a block, and what the admin does about it;
+// null when a site switch (or nothing) is the cause.
+function kyronConnectionProblem(cause: QaKyronBlock | null): string | null {
+  switch (cause) {
+    case "kyron_not_connected":
+      return "Kyron is not connected. The admin connects it on the Kyron page.";
+    case "kyron_access":
+      return "the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.";
+    default:
+      return null;
+  }
+}
 
 // The course setup lives in the launcher's own workspace, so the agent can
 // read it with its source material and apply fixes before Kyron generation.
@@ -230,8 +251,10 @@ function kyronSource({
     },
     readField: (lesson, activityId, fieldPath) => readKyronField(requireDraftId(lesson), activityId, fieldPath),
     async writeField(lesson, activityId, fieldPath, value) {
-      if (writeBlockedBy === "kyron_access") {
-        throw new ContentSourceUnavailableError(`Writing to this Kyron draft is not allowed: ${NO_KYRON_WRITE_ACCESS}`);
+      const connection = kyronConnectionProblem(writeBlockedBy);
+
+      if (connection) {
+        throw new ContentSourceUnavailableError(`Writing to this Kyron draft is not allowed: ${connection}`);
       }
 
       if (writeBlockedBy) {

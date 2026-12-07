@@ -2,7 +2,7 @@ import "server-only";
 
 import path from "node:path";
 
-import { KyronMcpError } from "@/server/kyron-mcp/errors";
+import { KyronMcpError, KyronNotConnectedError } from "@/server/kyron-mcp/errors";
 import { runWithLogContext } from "@/server/logging/context";
 import { courseBudgetProblem, courseBudgetShareUsed } from "@/server/production/service";
 import { logEvent } from "@/server/logging/writer";
@@ -27,7 +27,14 @@ import {
   recordReadVersion,
   recordRevisionVersion,
 } from "./content-versions";
-import { configurationProblem, describeError, isTransientKyronError, StepInterruptedError } from "./errors";
+import {
+  configurationProblem,
+  describeError,
+  isTransientKyronError,
+  kyronSignInStop,
+  StepInterruptedError,
+} from "./errors";
+import { ADMIN_CONNECTS_KYRON } from "./kyron-sign-in";
 import {
   evaluatorOrderFor,
   evaluatorsAffectedBy,
@@ -1142,7 +1149,7 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
   const configuration = configurationProblem(original);
 
   if (configuration) {
-    const stop = stopRun(run, configuration);
+    const stop = kyronSignInStopResult(run, original) ?? stopRun(run, configuration);
 
     // Refused before Kyron took the request (not connected, rendering off):
     // there is no render to wait for, so the marker goes too.
@@ -1461,6 +1468,40 @@ function blocked(message: string): StepResult {
         message,
       ),
   };
+}
+
+// How a Kyron check stops when the Kyron sign-in is missing or no longer
+// works; null for other errors, and for a stop during QA's own fixes, which
+// still goes on to the person's check (stopRun). The stop is marked, so
+// connecting Kyron starts the check again, only before anyone approved it: a
+// fresh check would drop the approval, or a render already paid for, so the
+// person chooses Run QA again once the admin has connected Kyron. The
+// error's own words, which may tell the admin to connect Kyron again, go on
+// the QA record.
+function kyronSignInStopResult(run: StoredQaRun, error: unknown): StepResult | null {
+  const cause = kyronSignInStop(error);
+
+  if (!cause || !isKyronLessonRun(run) || stoppedInFixesOnly(run)) {
+    return null;
+  }
+
+  const restartable = !run.renderApproval && run.videoJobId === null;
+  const stop = restartable ? stoppedForKyronSignIn(cause) : blocked(`${cause} ${ADMIN_CONNECTS_KYRON}`);
+
+  if (error instanceof KyronNotConnectedError) {
+    return stop;
+  }
+
+  return { ...stop, update: (current) => appendEvent(stop.update(current), "warn", `Details: ${describeError(error)}`) };
+}
+
+// Stops a Kyron check that cannot go on without a working Kyron sign-in,
+// marked so that connecting Kyron starts it again
+// (restartChecksStoppedForKyronSignIn in service.ts).
+function stoppedForKyronSignIn(message: string): StepResult {
+  const stop = blocked(message);
+
+  return { ...stop, update: (current) => ({ ...stop.update(current), stopCause: "kyron_sign_in" }) };
 }
 
 function narrationNotTested(snapshotId: string): StepResult {

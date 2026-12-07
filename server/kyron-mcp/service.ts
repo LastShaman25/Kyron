@@ -13,7 +13,7 @@ import type {
 } from "@/types/api";
 
 import { decryptJson, encryptJson } from "./encryption";
-import { KyronMcpError } from "./errors";
+import { KyronMcpError, KyronNotConnectedError } from "./errors";
 import {
   callTool,
   describeServer,
@@ -280,17 +280,38 @@ export async function withKyronWriter<T>(run: (session: KyronToolSession) => Pro
   return withKyronSession(true, "qa.read", run);
 }
 
-// True when the saved Kyron sign-in includes the write permission.
-export async function hasKyronWriteAccess(): Promise<boolean> {
-  const clientId = getKyronMcpEnv().KYRON_OAUTH_CLIENT_ID;
-  const connection = await readKyronConnection().catch(() => null);
+// What the saved Kyron sign-in lets QA do: write, only read, or nothing,
+// when no sign-in is saved for this app's Kyron client. Only the saved record
+// is looked at; Kyron is not called, so a saved sign-in Kyron no longer
+// accepts still counts. A failed database read throws (a step tries again)
+// rather than passing for "not connected".
+export type KyronAccess = "write" | "read_only" | "not_connected";
 
-  return Boolean(
-    connection &&
-      clientId &&
-      connection.clientId === clientId &&
-      connection.scope.split(/\s+/).includes("write"),
-  );
+// The saved sign-in: what it allows, and when and by whom Connect Kyron made
+// it (a token refresh keeps both). Null when Kyron is not connected.
+export type SavedKyronSignIn = {
+  access: Exclude<KyronAccess, "not_connected">;
+  connectedAt: string;
+  connectedBy: string;
+};
+
+export async function savedKyronSignIn(): Promise<SavedKyronSignIn | null> {
+  const clientId = getKyronMcpEnv().KYRON_OAUTH_CLIENT_ID;
+  const connection = await readKyronConnection();
+
+  if (!connection || !clientId || connection.clientId !== clientId) {
+    return null;
+  }
+
+  return {
+    access: connection.scope.split(/\s+/).includes("write") ? "write" : "read_only",
+    connectedAt: connection.connectedAt,
+    connectedBy: connection.connectedBy,
+  };
+}
+
+export async function kyronAccess(): Promise<KyronAccess> {
+  return (await savedKyronSignIn())?.access ?? "not_connected";
 }
 
 async function withKyronSession<T>(
@@ -384,10 +405,7 @@ async function getUsableConnection(
   const connection = await readKyronConnection();
 
   if (!connection || connection.clientId !== requireClientId()) {
-    throw new KyronMcpError(
-      "KYRON_MCP_NOT_CONNECTED",
-      "Kyron is not connected. Use Connect Kyron first.",
-    );
+    throw new KyronNotConnectedError();
   }
 
   if (!forceRefresh && !tokenNeedsRefresh(connection)) {

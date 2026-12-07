@@ -5,6 +5,7 @@ import { LESSON_CHECK_WAITING_MESSAGE, productionJobLocation } from "@/lib/work-
 import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { logEvent } from "@/server/logging/writer";
+import { publicStageMessage } from "@/server/qa/kyron-sign-in";
 import { getLatestWorkspaceRun } from "@/server/qa/repository";
 import { isKyronLessonRun } from "@/server/qa/run-records";
 import type { StoredQaRun } from "@/server/qa/types";
@@ -295,7 +296,7 @@ function lessonState(run: StoredQaRun | null): ProductionState {
       return state("review", run.stageMessage, ["Apply the proposed changes (no write access to this draft)"]);
     case "blocked":
     case "error":
-      return state("blocked", run.stageMessage);
+      return state("blocked", publicStageMessage(run));
     default:
       return state("review", run.stageMessage, ["Review the lesson check"]);
   }

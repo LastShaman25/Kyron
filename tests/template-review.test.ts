@@ -87,6 +87,7 @@ function detail(): QaRunDetailResponse {
     mediaUploadAvailable: true,
     videoRenderingOn: false,
     videoBlockedBy: "QA_KYRON_VIDEO",
+    kyronRestart: null,
     criteria: [
       { id: "accuracy.claims-supported", title: "Claims match the references" },
       { id: "consistency.cross-field", title: "Fields agree with each other" },

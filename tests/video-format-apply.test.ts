@@ -140,6 +140,13 @@ describe("applying the draft's video format before QA", () => {
         "The Kyron connection has no write permission, so the format was not applied. The admin can reconnect Kyron on the Kyron page.",
     });
 
+    // With no Kyron connection at all, the admin connects it; no permission is blamed.
+    mocks.writeBlockedBy = "kyron_not_connected";
+    await expect(applyVideoFormatForLesson(lesson)).resolves.toMatchObject({
+      status: "skipped",
+      message: "Kyron is not connected, so the format was not applied. The admin connects Kyron on the Kyron page.",
+    });
+
     mocks.writable = true;
     mocks.applyError = new Error("Kyron did not accept the opening-page.png upload (HTTP 503).");
     await expect(applyVideoFormatForLesson(lesson)).resolves.toMatchObject({

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   writes: [] as Array<{ name: string; args: Record<string, unknown> }>,
   writeError: null as Error | null,
-  writeAccess: true,
+  access: "write" as "write" | "read_only" | "not_connected",
   // Kyron's publish check, and render state laid over the fixture activities.
   validation: [] as unknown[],
   render: {} as Record<string, { status?: string; videos?: Record<string, string | null> }>,
@@ -146,7 +146,7 @@ vi.mock("@/server/kyron-mcp/service", async () => {
       return run(read);
     },
     withKyronWriter: async (run: (session: { read: typeof read; write: typeof write }) => unknown) => run({ read, write }),
-    hasKyronWriteAccess: async () => mocks.writeAccess,
+    kyronAccess: async () => mocks.access,
   };
 });
 
@@ -178,7 +178,7 @@ import fixture from "./fixtures/kyron-lesson-23930.json";
 beforeEach(() => {
   mocks.writes.length = 0;
   mocks.writeError = null;
-  mocks.writeAccess = true;
+  mocks.access = "write";
   mocks.validation = [];
   mocks.render = {};
   mocks.restStatus = { status: "done", status_message: "" };
@@ -1110,7 +1110,7 @@ describe("when the harness may change Kyron content", () => {
     process.env.QA_KYRON_VIDEO = "";
     expect(await source("PDEs for CPE")).toMatchObject({ writable: true, supportsVideo: true });
 
-    mocks.writeAccess = false;
+    mocks.access = "read_only";
 
     expect(await source("[QA Test] PDEs")).toMatchObject({ writable: false, supportsVideo: false });
   });
@@ -1170,7 +1170,7 @@ describe("when the harness may change Kyron content", () => {
     expect(await causes()).toEqual({ writeBlockedBy: null, videoBlockedBy: null });
 
     // Both switches allow it, but the Kyron connection cannot write.
-    mocks.writeAccess = false;
+    mocks.access = "read_only";
     expect(await causes()).toEqual({ writeBlockedBy: "kyron_access", videoBlockedBy: "kyron_access" });
 
     // A switch is named first: reconnecting Kyron would not lift it.
@@ -1181,7 +1181,7 @@ describe("when the harness may change Kyron content", () => {
     expect(await causes()).toEqual({ writeBlockedBy: "QA_KYRON_WRITES", videoBlockedBy: "QA_KYRON_VIDEO" });
 
     // With writes off, rendering is off because of the write switch.
-    mocks.writeAccess = true;
+    mocks.access = "write";
     process.env.QA_KYRON_VIDEO = "all";
     expect(await causes()).toEqual({ writeBlockedBy: "QA_KYRON_WRITES", videoBlockedBy: "QA_KYRON_WRITES" });
 
@@ -1190,8 +1190,42 @@ describe("when the harness may change Kyron content", () => {
     expect(await causes()).toEqual({ writeBlockedBy: null, videoBlockedBy: "QA_KYRON_VIDEO" });
   });
 
+  it("tells a missing Kyron connection apart from one without write permission", async () => {
+    const causes = async () => {
+      const { videoBlockedBy, writeBlockedBy } = await source("PDEs for CPE");
+
+      return { videoBlockedBy, writeBlockedBy };
+    };
+
+    mocks.access = "not_connected";
+    expect(await causes()).toEqual({ writeBlockedBy: "kyron_not_connected", videoBlockedBy: "kyron_not_connected" });
+    expect(await source("PDEs for CPE")).toMatchObject({ writable: false, supportsVideo: false });
+
+    // A switch is still named first.
+    process.env.QA_KYRON_VIDEO = "off";
+    expect(await causes()).toEqual({ writeBlockedBy: "kyron_not_connected", videoBlockedBy: "QA_KYRON_VIDEO" });
+
+    process.env.QA_KYRON_WRITES = "off";
+    expect(await causes()).toEqual({ writeBlockedBy: "QA_KYRON_WRITES", videoBlockedBy: "QA_KYRON_VIDEO" });
+  });
+
+  it("refuses writes and renders without a Kyron connection, saying it is not connected", async () => {
+    mocks.access = "not_connected";
+
+    const kyron = await source("PDEs for CPE");
+
+    await expect(kyron.writeField(lesson("PDEs for CPE"), "504101", "narration", "Hello")).rejects.toThrow(
+      "Writing to this Kyron draft is not allowed: Kyron is not connected. The admin connects it on the Kyron page.",
+    );
+    await expect(kyron.requestVideo(lesson("PDEs for CPE"))).rejects.toThrow(
+      "Video rendering is off: Kyron is not connected. The admin connects it on the Kyron page.",
+    );
+    await expect(kyron.requestVideo(lesson("PDEs for CPE"))).rejects.not.toThrow(/write permission/);
+    expect(mocks.writes).toEqual([]);
+  });
+
   it("refuses writes and renders without write permission, naming the Kyron connection", async () => {
-    mocks.writeAccess = false;
+    mocks.access = "read_only";
 
     const kyron = await source("PDEs for CPE");
 
@@ -1208,6 +1242,9 @@ describe("when the harness may change Kyron content", () => {
     expect(videoOffReason("QA_KYRON_WRITES")).toBe("Video rendering is turned off on this site (QA_KYRON_WRITES).");
     expect(videoOffReason("kyron_access")).toBe(
       "Video rendering is off: the Kyron connection has no write permission. The admin can reconnect Kyron on the Kyron page.",
+    );
+    expect(videoOffReason("kyron_not_connected")).toBe(
+      "Video rendering is off: Kyron is not connected. The admin connects it on the Kyron page.",
     );
     expect(videoOffReason(null)).toBe("Video rendering is turned off.");
   });

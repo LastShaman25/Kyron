@@ -123,6 +123,48 @@ export function createInMemoryQaRepository() {
         (run) => run.workspaceId === workspaceId && run.target === "lesson" && run.source === "kyron_mcp",
       );
     },
+    async listChecksStoppedForKyronSignIn({
+      claimMinutes,
+      createdBefore,
+      days,
+      legacyMessage,
+      limit,
+    }: {
+      claimMinutes: number;
+      createdBefore: string;
+      days: number;
+      legacyMessage: string;
+      limit: number;
+    }) {
+      const since = Date.now() - days * 24 * 60 * 60 * 1000;
+      const claimedSince = Date.now() - claimMinutes * 60 * 1000;
+      const stoppedAt = (run: StoredQaRun) => (run.completedAt ? Date.parse(run.completedAt) : Number.NaN);
+      // Insertion order stands for creation order, as in getLatestWorkspaceRun.
+      const all = [...runs.values()];
+      const latest = (run: StoredQaRun, index: number) =>
+        !all.slice(index + 1).some((newer) => newer.workspaceId === run.workspaceId && newer.target === "lesson");
+
+      return clone(
+        all
+          .filter(
+            (run, index) =>
+              run.target === "lesson" &&
+              run.workspaceId !== null &&
+              run.stage === "blocked" &&
+              run.pendingSteps.length === 0 &&
+              run.source === "kyron_mcp" &&
+              (run.stopCause === "kyron_sign_in" || (!run.stopCause && run.stageMessage === legacyMessage)) &&
+              !run.renderApproval &&
+              run.videoJobId === null &&
+              stoppedAt(run) >= since &&
+              Date.parse(run.createdAt) < Date.parse(createdBefore) &&
+              !(run.restartClaimedAt && Date.parse(run.restartClaimedAt) >= claimedSince) &&
+              latest(run, index),
+          )
+          .sort((left, right) => stoppedAt(right) - stoppedAt(left))
+          .slice(0, limit),
+      );
+    },
     async listRunIdsWithPendingWork(limit: number) {
       return [...runs.values()]
         .filter((run) => run.pendingSteps.length > 0 && (!run.lease || run.lease.expiresAt <= Date.now()))

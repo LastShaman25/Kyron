@@ -2,7 +2,9 @@ import type {
   QaCheckStatus,
   QaDomain,
   QaFindingStatus,
+  QaKyronRestart,
   QaRun,
+  QaRunDetailResponse,
   QaRunStage,
   QaRunTarget,
   QaSeverity,
@@ -108,4 +110,32 @@ export function formatTokens(value: number): string {
 
 export function messageFromError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+// What happens next to a check stopped for the Kyron sign-in, said after its
+// stop message. Worked out on the server from the current state (is Kyron
+// connected since, how long ago it stopped, is there a newer check), so it
+// stays true when that changes; empty when there is nothing to add.
+export function kyronStopFollowUp(restart: QaKyronRestart | null): string {
+  switch (restart) {
+    case "on_connect":
+      return "QA checks the course again by itself once the admin connects Kyron on the Kyron page.";
+    case "starting":
+      return "Kyron is connected now, so QA starts the check again by itself within a few minutes.";
+    case "replaced":
+      return "QA has since started a newer check of this course.";
+    case "run_again":
+      return "It stopped too long ago to start again by itself: once Kyron is connected, Run QA again checks the course.";
+    case null:
+      return "";
+  }
+}
+
+// A finished run's last message, with what happens next when it stopped for
+// the Kyron sign-in.
+export function finalStageMessage(detail: Pick<QaRunDetailResponse, "run" | "pendingStepCount" | "kyronRestart">): string {
+  const followUp =
+    detail.run.stopCause === "kyron_sign_in" && detail.pendingStepCount === 0 ? kyronStopFollowUp(detail.kyronRestart) : "";
+
+  return followUp ? `${detail.run.stageMessage} ${followUp}` : detail.run.stageMessage;
 }

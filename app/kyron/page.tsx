@@ -23,7 +23,11 @@ export default async function KyronPage({ searchParams }: KyronPageProps) {
         error
           ? { tone: "error", message: error.slice(0, MAX_MESSAGE_LENGTH) }
           : connected
-            ? { tone: "success", message: "Kyron is connected." }
+            ? {
+                tone: "success",
+                message:
+                  "Kyron is connected. QA checks that stopped in the last week because Kyron was not connected, and that nobody had approved yet, start again by themselves shortly.",
+              }
             : null
       }
       setup={getKyronClientMetadataSetup()}

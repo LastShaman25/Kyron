@@ -333,7 +333,36 @@ service), once for anything else, then the run says the video check could not
 finish. An error before the render request is sent (reading the run or the
 budget) is retried and never counted as a render; a refusal before Kyron took
 the request (not connected, rendering off) stops the run and clears the
-request marker. While `validate_lesson` is clear, a full check reads every
+request marker. Since Dec 7, 2026:
+- **Marking.** A Kyron check that stops because the Kyron sign-in is missing or
+  no longer works, before anyone approved it, is marked
+  `stopCause: "kyron_sign_in"`. Checks stopped earlier are recognised by the
+  message "Kyron is not connected. Use Connect Kyron first." Approved or
+  rendering checks are not marked: a fresh check would drop the approval or a
+  paid render, so the person chooses **Run QA again**.
+- **Starting again.** A marked check starts again by itself, like Run QA again,
+  when all of these hold:
+  - Kyron was connected after the check began;
+  - it stopped less than 7 days ago;
+  - it is still its course's latest check.
+- **When.** The first pass runs right after **Connect Kyron**: up to 20 checks,
+  none started after 3 minutes. Each worker tick then starts one more. A pass
+  claims a check before starting it (`restartClaimedAt`, checked against the
+  run's version), so two passes never start one course twice. A check that
+  began after the last connect does not count, so a sign-in that fails starts
+  each course again at most once, never in a loop.
+- **What it costs.** Nothing renders without a new approval.
+- **What people see.** The stop message keeps only the cause; the next step
+  (`kyronRestart`: on connect, starting, replaced, or run again) is worked out
+  from the current state and added on the check page, the QA record and the
+  plan page. Approved checks read "… The admin connects Kyron on the Kyron
+  page." Owners are never told "Use Connect Kyron first", which only the admin
+  can do. A missing connection (`kyron_not_connected`) is no longer reported
+  as a missing write permission (`kyron_access`). Approving is off while the
+  missing connection is the named cause; a site switch that is off is named
+  instead.
+
+While `validate_lesson` is clear, a full check reads every
 activity in full on the first check and after three light checks in a row
 (about every 2 minutes). A light check reads in full only activities whose list
 status is neither "ok" nor empty, videos still showing an old error, and videos

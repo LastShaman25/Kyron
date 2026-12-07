@@ -15,6 +15,7 @@ import { QaLiveStatus } from "@/features/qa/components/qa-live-status";
 import {
   ACTIVE_STAGES,
   DOMAIN_LABELS,
+  finalStageMessage,
   formatDateTime,
   formatTokens,
   messageFromError,
@@ -62,7 +63,7 @@ export function QaRunSummary({
           <QaLiveStatus active nextCheckAt={nextCheckAt} run={run} />
         ) : (
           <span className="grid gap-1.5">
-            <span>{run.stageMessage}</span>
+            <span>{finalStageMessage(detail)}</span>
             <QaLiveStatus active={false} nextCheckAt={null} run={run} />
           </span>
         )}

@@ -48,9 +48,11 @@ export async function applyVideoFormatForLesson(lesson: QaLesson): Promise<QaVid
     if (!source.writable) {
       return result(
         "skipped",
-        source.writeBlockedBy === "kyron_access"
-          ? "The Kyron connection has no write permission, so the format was not applied. The admin can reconnect Kyron on the Kyron page."
-          : "QA may not change this Kyron draft (QA_KYRON_WRITES), so the format was not applied.",
+        source.writeBlockedBy === "kyron_not_connected"
+          ? "Kyron is not connected, so the format was not applied. The admin connects Kyron on the Kyron page."
+          : source.writeBlockedBy === "kyron_access"
+            ? "The Kyron connection has no write permission, so the format was not applied. The admin can reconnect Kyron on the Kyron page."
+            : "QA may not change this Kyron draft (QA_KYRON_WRITES), so the format was not applied.",
       );
     }
 

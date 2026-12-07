@@ -238,7 +238,10 @@ Before the first deploy:
    from a preview or deployment URL the sign-in cannot finish. That is the
    only Kyron step: staff never sign in to Kyron, and every QA run uses this
    one connection. Each Kyron client ID keeps its own sign-in, so local
-   development and the site do not overwrite each other.
+   development and the site do not overwrite each other. Some QA checks
+   start again by themselves within a few minutes of connecting: those that
+   stopped in the last week because Kyron was not connected (or its sign-in
+   stopped working), and that nobody had approved.
 
 Vercel Deployment Protection must not block `/oauth/kyron-client.json` (Kyron
 reads it during sign-in) or `/api/qa/driver` (the Cron job). Model calls stop

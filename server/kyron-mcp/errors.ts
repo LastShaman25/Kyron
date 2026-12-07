@@ -20,3 +20,15 @@ export class KyronMcpError extends Error {
     this.retryable = retryable;
   }
 }
+
+export const KYRON_NOT_CONNECTED_MESSAGE = "Kyron is not connected. Use Connect Kyron first.";
+
+// No Kyron sign-in is saved for this app's Kyron client: nobody has connected
+// Kyron yet (or since the database was replaced, or after Disconnect). Other
+// KYRON_MCP_NOT_CONNECTED errors are a saved sign-in that no longer works.
+export class KyronNotConnectedError extends KyronMcpError {
+  constructor() {
+    super("KYRON_MCP_NOT_CONNECTED", KYRON_NOT_CONNECTED_MESSAGE);
+    this.name = "KyronNotConnectedError";
+  }
+}
