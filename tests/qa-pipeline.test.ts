@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
-import { RenderNotSentError } from "@/server/qa/content-errors";
+import { ContentConflictError, RenderNotSentError } from "@/server/qa/content-errors";
 import type { LessonContentSource, VideoJobStatus, VideoPollState } from "@/server/qa/content-sources";
 import type { EvaluationInput, EvaluationOutput } from "@/server/qa/evaluators/types";
 import type { LessonPacket, StoredQaRun } from "@/server/qa/types";
@@ -129,6 +129,7 @@ vi.mock("@/server/qa/evaluators", async (importOriginal) => {
               "structure.no-placeholders",
               "structure.question-integrity",
               "structure.scene-setup",
+              "structure.teaching-content",
             ])(input),
       length: original.SCRIPT_EVALUATORS.length,
       assessment: passing("assessment", ["assessment.key-correct", "assessment.single-best-answer"]),
@@ -680,6 +681,41 @@ describe("generated-lesson QA", () => {
     });
     expect(kyron.scene("s1")).toBe("Overfitting is when a model memorizes noise in its training data.");
     expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("fills a blank text slide, and blanks it again when the independent check rejects the text", async () => {
+    mocks.realStructural = true;
+
+    const packet = scenePacket();
+    const activity = packet.activities[0];
+    const blank = { layout: "text_center", hasImage: false, generationFailed: false };
+    const scenes = (activity.scenes ?? []).map((scene) =>
+      scene.id === "s1" ? { ...scene, onScreenText: null, ...blank } : { ...scene, layout: "image_left", hasImage: true, generationFailed: false },
+    );
+    const withBlankSlide = { ...packet, activities: [{ ...activity, scenes }] };
+    const accepted = fakeKyronSource(withBlankSlide);
+
+    const run = await startQaRun({ createdBy: "Tester", lesson: await saveLesson("ws-1"), snapshot: null, source: "kyron_mcp", target: "lesson" });
+    const finished = await runToCompletion(run.id);
+
+    expect(accepted.slideText("s1")).toBe(SLIDE_TEXT);
+    expect(finished.findings.find((finding) => finding.criterionId === "structure.scene-setup")).toMatchObject({
+      fieldPath: "scenes.s1.onScreenText",
+      severity: "major",
+      status: "fixed",
+    });
+
+    // The independent check rejects the slide text: QA puts the blank back
+    // instead of keeping text it called an error.
+    store.reset();
+    mocks.verdict = "introduces_error";
+    const rejected = fakeKyronSource(withBlankSlide);
+    const second = await startQaRun({ createdBy: "Tester", lesson: await saveLesson("ws-1"), snapshot: null, source: "kyron_mcp", target: "lesson" });
+    const after = await runToCompletion(second.id);
+
+    expect(rejected.slideText("s1") ?? "").toBe("");
+    expect(after.findings.find((finding) => finding.criterionId === "structure.scene-setup")?.status).not.toBe("fixed");
+    expect(after.events.some((event) => event.message.startsWith("Reverted"))).toBe(true);
   });
 
   it("undoes a fix the independent check rejects, tries again, and escalates after two attempts", async () => {
@@ -1783,7 +1819,8 @@ describe("QA's own fixes on a generated Kyron course", () => {
 
     const packet = fixedPacket();
     const narration = "Training accuracy does not always improve unseen performance.";
-    const setup = { layout: "text_info", hasImage: false, generationFailed: false };
+    // A picture slide with its picture: a scene with nothing to say is minor.
+    const setup = { layout: "image_left", hasImage: true, generationFailed: false };
     const scenes = [
       { id: "s1", part: "lecture_video", title: "Accuracy", onScreenText: null, narration, hasVideo: false, ...setup },
       { id: "s2", part: "lecture_video", title: "Empty", onScreenText: null, narration: null, hasVideo: false, ...setup },
@@ -2218,6 +2255,174 @@ describe("QA's own fixes on a generated Kyron course", () => {
   });
 });
 
+describe("a revision round stopped by a failed write", () => {
+  const FIXED = "Overfitting is when the model memorizes noise.";
+  const TYPO = "Overfitting is when teh model memorizes noise.";
+  const WRONG = "Increasing training accuracy always improves performance on unseen data.";
+  // What the Kyron client throws once Kyron still says "too many requests"
+  // after its own retries.
+  const throttled = () => new KyronMcpError("KYRON_MCP_UNAVAILABLE", "Kyron MCP returned HTTP 429.", true);
+  const startKyronRun = async () =>
+    startQaRun({ createdBy: "Tester", lesson: await saveLesson("ws-1"), snapshot: null, source: "kyron_mcp", target: "lesson" });
+  // One activity per narration, a1, a2, ...
+  const course = (narrations: string[]): LessonPacket => {
+    const packet = fixedPacket();
+
+    return {
+      ...packet,
+      activities: narrations.map((narration, index) => ({ ...packet.activities[0], id: `a${index + 1}`, narration })),
+    };
+  };
+  const findingIn = (run: { findings: QaFinding[] }, activityId: string) =>
+    run.findings.find((finding) => finding.activityId === activityId && finding.evaluator !== "length");
+  const hasEvent = (run: StoredQaRun, message: string) => run.events.some((event) => event.message === message);
+
+  // Steps through a run until a step attempt has failed.
+  async function untilFailedAttempt(runId: string) {
+    for (let step = 0; step < 30; step += 1) {
+      const run = await repository.getRun(runId);
+
+      if (run && run.stepFailures > 0) {
+        return run;
+      }
+
+      await processNextStep(runId);
+    }
+
+    throw new Error("No step attempt failed.");
+  }
+
+  it("keeps and checks what was written before Kyron said too many requests, then writes the rest", async () => {
+    const ids = ["a1", "a2", "a3", "a4"];
+    const kyron = fakeKyronSource(course([TYPO, TYPO, TYPO, TYPO]), { writeErrors: [null, null, throttled()] });
+    const run = await startKyronRun();
+    const stopped = await untilFailedAttempt(run.id);
+    const stoppedSnapshot = await repository.getSnapshot(stopped.snapshotId ?? "");
+
+    // The two changes written are recorded and wait for the independent
+    // check; QA's copy of the course matches Kyron; the rest wait for the retry.
+    expect(stopped.pendingSteps[0]).toEqual({ kind: "revise" });
+    expect(stopped.unverifiedChanges?.map((change) => change.activityId)).toEqual(["a1", "a2"]);
+    expect(stopped.patchedFields).toEqual([
+      { activityId: "a1", fieldPath: "narration" },
+      { activityId: "a2", fieldPath: "narration" },
+    ]);
+    expect(stoppedSnapshot?.activities.map((activity) => activity.narration)).toEqual(ids.map(kyron.narrationOf));
+    expect(findingIn(stopped, "a1")).toMatchObject({ status: "open", repairAttempts: 1, escalationReason: null });
+    expect(findingIn(stopped, "a3")).toMatchObject({
+      status: "open",
+      repairAttempts: 0,
+      proposalAttempted: false,
+      escalationReason: null,
+    });
+    expect(hasEvent(stopped, "2 change(s) not written: Kyron refused the change: too many requests; QA will try again.")).toBe(true);
+    expect(stopped.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+    expect(stopped.revisionRounds ?? 0).toBe(0);
+
+    const finished = await runToCompletion(run.id);
+    const [rest, kept, generated] = await versionsOf(finished.lessonId);
+
+    expect(ids.map(kyron.narrationOf)).toEqual([FIXED, FIXED, FIXED, FIXED]);
+    expect(ids.map((id) => findingIn(finished, id))).toEqual(
+      ids.map(() => expect.objectContaining({ status: "fixed", repairAttempts: 1, escalationReason: null })),
+    );
+    expect(generated).toMatchObject({ author: "Kyron generation" });
+    expect(kept).toMatchObject({ author: "QA revision agent", status: "applied" });
+    expect(kept.changes.map((change) => change.activityId)).toEqual(["a1", "a2"]);
+    expect(rest).toMatchObject({ author: "QA revision agent", parentVersionId: kept.id });
+    expect(rest.changes.map((change) => change.activityId)).toEqual(["a3", "a4"]);
+    // All four changes are checked independently once, then re-checked.
+    expect(finished.usageByPurpose["qa.verify"]).toMatchObject({ calls: 1 });
+    expect(finished.events.some((event) => event.message.startsWith("QA verifier: 4 resolves"))).toBe(true);
+    expect(hasEvent(finished, "Re-checking what 4 change(s) affect.")).toBe(true);
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 2 });
+    expect(finished.revisionRounds).toBe(1);
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(finished.renderApproval).toMatchObject({ status: "pending", snapshotId: finished.snapshotId });
+  });
+
+  it("notes only the changes Kyron kept refusing, and still checks the ones it wrote", async () => {
+    const ids = ["a1", "a2", "a3"];
+    // Two blocking findings (a1, a2) are fixed first, then the typo (a3).
+    const kyron = fakeKyronSource(course([WRONG, WRONG, TYPO]), { writeErrors: [null, throttled(), throttled()] });
+    const finished = await runToCompletion((await startKyronRun()).id);
+    const approvedCopy = await repository.getSnapshot(finished.renderApproval?.snapshotId ?? "");
+    const revisions = (await versionsOf(finished.lessonId)).filter((version) => version.author === "QA revision agent");
+
+    expect(kyron.narrationOf("a1")).toContain("does not always improve");
+    expect(kyron.narrationOf("a2")).toBe(WRONG);
+    expect(kyron.narrationOf("a3")).toBe(TYPO);
+    expect(findingIn(finished, "a1")).toMatchObject({ severity: "major", status: "fixed", repairAttempts: 1, escalationReason: null });
+    expect(findingIn(finished, "a2")).toMatchObject({
+      severity: "major",
+      status: "escalated",
+      repairAttempts: 0,
+      escalationReason: "Automatic revision failed: Kyron refused the change: too many requests.",
+    });
+    expect(findingIn(finished, "a3")).toMatchObject({
+      severity: "minor",
+      status: "open",
+      repairAttempts: 0,
+      proposalAttempted: true,
+      escalationReason: "Not applied: Kyron refused the change: too many requests.",
+    });
+    expect(revisions).toHaveLength(1);
+    expect(revisions[0].changes.map((change) => change.activityId)).toEqual(["a1"]);
+    expect(finished.events.some((event) => event.message.startsWith("QA verifier: 1 resolves"))).toBe(true);
+    expect(hasEvent(finished, "Re-checking what 1 change(s) affect.")).toBe(true);
+    expect(hasEvent(finished, "Revision failed: Kyron refused the change: too many requests.")).toBe(true);
+    // Both attempts' revision agent calls count.
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 2 });
+    expect(finished.revisionRounds).toBe(1);
+    // The person is asked to approve the course as Kyron has it.
+    expect(finished.stage).toBe("awaiting_approval");
+    expect(finished.renderApproval).toMatchObject({ status: "pending", snapshotId: finished.snapshotId });
+    expect(approvedCopy?.activities.map((activity) => activity.narration)).toEqual(ids.map(kyron.narrationOf));
+  });
+
+  it("tries again when the first write fails, counting the revision agent's tokens", async () => {
+    const kyron = fakeKyronSource(course([TYPO, TYPO]), {
+      writeErrors: [new ContentConflictError("The Kyron lesson changed since it was checked, so the fix was not applied.")],
+    });
+    const run = await startKyronRun();
+    const stopped = await untilFailedAttempt(run.id);
+
+    expect(stopped.unverifiedChanges ?? []).toEqual([]);
+    expect(stopped.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+    expect(
+      hasEvent(stopped, "2 change(s) not written: The Kyron lesson changed since it was checked, so the fix was not applied; QA will try again."),
+    ).toBe(true);
+
+    const finished = await runToCompletion(run.id);
+
+    expect([kyron.narrationOf("a1"), kyron.narrationOf("a2")]).toEqual([FIXED, FIXED]);
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 2 });
+    expect((await versionsOf(finished.lessonId)).map((version) => version.author)).toEqual([
+      "QA revision agent",
+      "Kyron generation",
+    ]);
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("stops instead of asking for approval when the course cannot be read back after QA wrote to it", async () => {
+    const kyron = fakeKyronSource(course([TYPO, TYPO]));
+    const run = await startKyronRun();
+
+    await untilStep(run.id, "revise");
+    kyron.failNextRead(new Error("Kyron did not answer."));
+
+    const finished = await runToCompletion(run.id);
+
+    expect([kyron.narrationOf("a1"), kyron.narrationOf("a2")]).toEqual([FIXED, FIXED]);
+    expect(finished.stage).toBe("blocked");
+    expect(finished.stageMessage).toBe(
+      "QA wrote 2 change(s) to Kyron (narration in a1, narration in a2) but could not read the course back (Kyron did not answer). Run QA again so it checks the course as Kyron has it now.",
+    );
+    expect(finished.renderApproval ?? null).toBeNull();
+    expect(finished.usageByPurpose["qa.revision"]).toMatchObject({ calls: 1 });
+  });
+});
+
 describe("steps whose attempt never finished", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -2567,9 +2772,22 @@ function fakeSetupSource(overrides: { learningObjective: string; description?: s
 
 function fakeKyronSource(
   initial: LessonPacket,
-  { baseline = null, failRender = false, video = false }: { baseline?: VideoPollState | null; failRender?: boolean; video?: boolean } = {},
+  {
+    baseline = null,
+    failRender = false,
+    video = false,
+    writeErrors = [],
+  }: {
+    baseline?: VideoPollState | null;
+    failRender?: boolean;
+    video?: boolean;
+    // What each write throws, in order (null writes normally); later writes
+    // succeed. A refused write changes nothing.
+    writeErrors?: Array<Error | null>;
+  } = {},
 ) {
   let current = structuredClone(initial);
+  const refusals = [...writeErrors];
   let renders = 0;
   let attempts = 0;
   // Status checks since the last render request, the state each was given,
@@ -2614,6 +2832,12 @@ function fakeKyronSource(
       return activity ? readActivityField(activity, fieldPath) : null;
     },
     writeField: async (_lesson, activityId, fieldPath, value) => {
+      const refusal = refusals.shift();
+
+      if (refusal) {
+        throw refusal;
+      }
+
       current = {
         ...current,
         activities: current.activities.map((activity) =>
@@ -2665,7 +2889,10 @@ function fakeKyronSource(
     statusChecks: () => statusChecks,
     renders: () => renders,
     scene: (id: string) => current.activities[0].scenes?.find((scene) => scene.id === id)?.narration ?? "",
+    slideText: (id: string) => current.activities[0].scenes?.find((scene) => scene.id === id)?.onScreenText ?? null,
     narration: () => current.activities[0].narration ?? "",
+    narrationOf: (activityId: string) =>
+      current.activities.find((activity) => activity.id === activityId)?.narration ?? "",
     setNarration: (value: string) => {
       current = { ...current, activities: current.activities.map((activity) => ({ ...activity, narration: value })) };
     },
@@ -2728,6 +2955,9 @@ function courseReview(): KyronCourseReview {
 // Setup findings take the checker's suggestion; lesson findings correct the
 // overfitting claim, in the scene that says it when the lesson has scenes.
 // Narration-match findings get no text fix (the video is rendered again).
+// What the fake revision agent writes on a blank text slide.
+const SLIDE_TEXT = ["Memorized noise", "Low training error", "High test error"].join("; ");
+
 function fakeRevision(finding: QaFinding, snapshot: QaLessonSnapshot): Revision | null {
   if (finding.proposedPatch) {
     return { ...finding.proposedPatch, findingIds: [finding.id] };
@@ -2737,6 +2967,19 @@ function fakeRevision(finding: QaFinding, snapshot: QaLessonSnapshot): Revision 
 
   if (!activity) {
     return null;
+  }
+
+  // A blank text slide gets its text.
+  if (finding.criterionId === "structure.scene-setup" && finding.fieldPath?.endsWith(".onScreenText")) {
+    return {
+      findingIds: [finding.id],
+      activityId: activity.id,
+      fieldPath: finding.fieldPath,
+      currentValue: readActivityField(activity, finding.fieldPath) ?? "",
+      proposedValue: SLIDE_TEXT,
+      rationale: "Give the blank text slide its text.",
+      protectedField: false,
+    };
   }
 
   // Nonsense text is replaced with real narration in the field it was found in.

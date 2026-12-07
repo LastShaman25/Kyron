@@ -900,6 +900,11 @@ export type QaLessonContent = {
 export type QaReference = {
   title: string;
   text: string;
+  // "request": a short prompt with no source file, which names the topic and
+  // audience but is no source to check claims against. "material": pasted
+  // source text or an uploaded file. Older snapshots have none (see
+  // server/qa/reference-kinds.ts).
+  kind?: "request" | "material";
 };
 
 export type QaMissingField = {

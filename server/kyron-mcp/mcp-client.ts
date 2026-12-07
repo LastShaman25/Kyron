@@ -5,6 +5,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   ErrorCode,
   McpError,
@@ -30,6 +31,12 @@ const CALL_TIMEOUT_MS = 120_000;
 const MAX_TOOL_PAGES = 20;
 const MAX_RESULT_TEXT_CHARACTERS = 200_000;
 const MAX_ERROR_DETAIL_LENGTH = 300;
+// Pauses before each new try of a request Kyron refused with HTTP 429 (too
+// many requests); a Retry-After from Kyron replaces them, up to the cap.
+const THROTTLE_PAUSES_MS = [1_000, 2_000, 4_000] as const;
+const MAX_RETRY_AFTER_MS = 10_000;
+
+export type Sleep = (ms: number) => Promise<void>;
 
 export class KyronMcpUnauthorizedError extends KyronMcpError {
   constructor() {
@@ -48,6 +55,7 @@ export async function withKyronMcpClient<T>(
 ): Promise<T> {
   const client = new Client(CLIENT_INFO, { capabilities: {} });
   const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+    fetch: retryingThrottledFetch(),
     requestInit: {
       headers: { Authorization: `Bearer ${accessToken}` },
     },
@@ -62,6 +70,48 @@ export async function withKyronMcpClient<T>(
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+// Kyron answers a burst of calls (a QA round writing many fields) with HTTP
+// 429. Such a request is sent again after a pause, up to 3 times, so one busy
+// moment does not fail a QA step; after that the 429 is returned and fails as
+// before. Kyron refused the request, so sending it again cannot apply a change
+// twice. Every other status is returned at once.
+export function retryingThrottledFetch(
+  baseFetch: FetchLike = (url, init) => fetch(url, init),
+  sleep: Sleep = pause,
+): FetchLike {
+  return async (url, init) => {
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await baseFetch(url, init);
+
+      if (response.status !== 429 || attempt >= THROTTLE_PAUSES_MS.length || init?.signal?.aborted) {
+        return response;
+      }
+
+      // The refused response is dropped, which frees its connection.
+      await response.body?.cancel().catch(() => undefined);
+      await sleep(retryPauseMs(response.headers.get("retry-after"), THROTTLE_PAUSES_MS[attempt]));
+    }
+  };
+}
+
+// Retry-After gives seconds or an HTTP date; without a usable one the usual
+// pause applies. Never longer than 10 seconds.
+export function retryPauseMs(retryAfter: string | null, usualMs: number, now = Date.now()): number {
+  const value = retryAfter?.trim();
+
+  if (!value) {
+    return usualMs;
+  }
+
+  const ms = /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - now;
+
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS) : usualMs;
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function listAllTools(client: Client): Promise<Tool[]> {

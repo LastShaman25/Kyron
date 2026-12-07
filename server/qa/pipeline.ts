@@ -2,6 +2,7 @@ import "server-only";
 
 import path from "node:path";
 
+import { KyronMcpError } from "@/server/kyron-mcp/errors";
 import { runWithLogContext } from "@/server/logging/context";
 import { courseBudgetProblem, courseBudgetShareUsed } from "@/server/production/service";
 import { logEvent } from "@/server/logging/writer";
@@ -41,6 +42,7 @@ import {
   decideRepair,
   MAX_REPAIR_ATTEMPTS,
   type AutonomyPolicy,
+  type PatchResult,
   type RepairDecision,
 } from "./repair";
 import {
@@ -535,17 +537,32 @@ function markRenderingOff(
 
 // One revision round: the revision agent proposes changes for every open
 // finding at once. Safe changes are written, read back and saved as a new
-// content version; the rest are saved as a proposed version.
+// content version; the rest are saved as a proposed version. A write that
+// fails (Kyron too busy, the lesson changed) stops the attempt, but what was
+// already written is still read back, recorded and checked; the failure is
+// then handled like any failed step: tried again once, then noted.
 async function reviseStep(
   run: StoredQaRun,
   lesson: QaLesson,
   source: LessonContentSource,
   courseShareUsed: number,
 ): Promise<StepResult> {
-  const { ready } = revisionCandidates(run, source.writable, courseShareUsed);
+  // Changes an earlier attempt of this round wrote before a write failed.
+  // They wait for the independent check, so their findings sit this attempt
+  // out and their fields stay as written.
+  const earlier = run.unverifiedChanges ?? [];
+  const written = new Set(earlier.flatMap((change) => change.findingIds));
+  const ready = revisionCandidates(run, source.writable, courseShareUsed).ready.filter(
+    (finding) => !written.has(finding.id),
+  );
 
   if (ready.length === 0) {
-    return { next: [], update: (current) => current };
+    return earlier.length > 0
+      ? {
+          next: [{ kind: "verify" }],
+          update: (current) => ({ ...current, revisionRounds: (current.revisionRounds ?? 0) + 1 }),
+        }
+      : { next: [], update: (current) => current };
   }
 
   const snapshot = await requireSnapshot(run.snapshotId);
@@ -561,7 +578,7 @@ async function reviseStep(
     forAgent.length > 0
       ? await reviseContent({
           findings: forAgent,
-          lockedFields: approved.map((revision) => fieldKey(revision.activityId, revision.fieldPath)),
+          lockedFields: [...approved, ...earlier].map((change) => fieldKey(change.activityId, change.fieldPath)),
           snapshot,
           target: run.target,
         })
@@ -573,8 +590,17 @@ async function reviseStep(
   }));
   const toApply = plans.filter((plan) => plan.decision.action === "apply").map((plan) => plan.revision);
   const proposed = plans.filter((plan) => plan.decision.action !== "apply").map((plan) => plan.revision);
-  const { applied, failure } = await applyRevisions(source, lesson, toApply);
-  const after = applied.length > 0 ? await readLessonSnapshot(lesson, source) : null;
+  const { applied, failure, writeError } = await applyRevisions(source, lesson, toApply);
+  let after: QaLessonSnapshot | null = null;
+
+  if (applied.length > 0) {
+    try {
+      after = await readLessonSnapshot(lesson, source);
+    } catch (error) {
+      return unreadAfterWriting(source, applied, error, agent);
+    }
+  }
+
   const appliedVersion = after
     ? await recordRevisionVersion({
         author: agent ? REVISION_AGENT_NAME : `${REVISION_AGENT_NAME}, approved by a person`,
@@ -598,9 +624,23 @@ async function reviseStep(
           snapshot: after ?? snapshot,
         })
       : null;
+  // Changes a failed write kept from being written. Their findings are left as
+  // they were, for the next attempt or the failed round's note; every other
+  // finding of the round, the ones whose change was written included, gets
+  // its outcome now.
+  const unwritten = writeError ? toApply.filter((revision) => !applied.includes(revision)) : [];
+  const settled = ready.filter((finding) => {
+    const plan = plans.find((candidate) => candidate.revision.findingIds.includes(finding.id));
+
+    return !plan || !unwritten.includes(plan.revision);
+  });
   const outcomes = new Map(
-    ready.map((finding) => [finding.id, revisionOutcome(finding, { agent, applied, failure, plans, toApply })]),
+    settled.map((finding) => [finding.id, revisionOutcome(finding, { agent, applied, failure, plans, toApply })]),
   );
+  // The failed write is handled like any failed step, once the changes
+  // written before it are recorded: tried again after a pause, or the round
+  // ends and the findings left get a note.
+  const failed = writeError ? stepFailure(run, { kind: "revise" }, writeError.error, courseShareUsed) : null;
   const messages: Array<{ level: "info" | "warn"; message: string }> = [];
 
   if (agent) {
@@ -621,6 +661,13 @@ async function reviseStep(
     messages.push({ level: "warn", message: `Stopped applying changes: ${failure.message}` });
   }
 
+  if (writeError) {
+    messages.push({
+      level: "warn",
+      message: `${unwritten.length} change(s) not written: ${writeFailureReason(writeError.error)}${failed?.next === "retry" ? "; QA will try again." : "."}`,
+    });
+  }
+
   if (proposedVersion) {
     messages.push({
       level: "info",
@@ -628,7 +675,7 @@ async function reviseStep(
     });
   }
 
-  for (const finding of ready) {
+  for (const finding of settled) {
     const outcome = outcomes.get(finding.id);
 
     if (outcome?.escalationReason) {
@@ -639,34 +686,60 @@ async function reviseStep(
     }
   }
 
-  return {
-    next: applied.length > 0 ? [{ kind: "verify" }] : [],
-    update: (current) => {
-      const revised = addUsage(
-        {
-          ...updateFindings(current, [...outcomes.keys()], (finding) =>
-            applyOutcome(finding, outcomes.get(finding.id)),
-          ),
-          revisionRounds: (current.revisionRounds ?? 0) + 1,
-          snapshotId: after?.id ?? current.snapshotId,
-          unverifiedChanges: applied.map((revision) => ({
+  const update = (current: StoredQaRun): StoredQaRun => {
+    const revised = addUsage(
+      {
+        ...updateFindings(current, [...outcomes.keys()], (finding) =>
+          applyOutcome(finding, outcomes.get(finding.id)),
+        ),
+        // A round a failed write stopped counts once it ends (stepFailure).
+        ...(failed ? {} : { revisionRounds: (current.revisionRounds ?? 0) + 1 }),
+        snapshotId: after?.id ?? current.snapshotId,
+        // Added to what an earlier attempt of the round wrote, so the
+        // independent check sees every change of the round.
+        unverifiedChanges: [
+          ...(current.unverifiedChanges ?? []),
+          ...applied.map((revision) => ({
             activityId: revision.activityId,
             fieldPath: revision.fieldPath,
             before: revision.currentValue,
             after: revision.proposedValue,
             findingIds: revision.findingIds,
           })),
-          patchedFields: [
-            ...current.patchedFields,
-            ...applied.map((revision) => ({ activityId: revision.activityId ?? "", fieldPath: revision.fieldPath })),
-          ],
-        },
-        agent?.usage ? [agent.usage] : [],
-      );
+        ],
+        patchedFields: [
+          ...current.patchedFields,
+          ...applied.map((revision) => ({ activityId: revision.activityId ?? "", fieldPath: revision.fieldPath })),
+        ],
+      },
+      agent?.usage ? [agent.usage] : [],
+    );
 
-      return messages.reduce((next, { level, message }) => appendEvent(next, level, message), revised);
-    },
+    return messages.reduce((next, { level, message }) => appendEvent(next, level, message), revised);
   };
+
+  if (failed) {
+    return { ...failed, update: (current) => failed.update(update(current)) };
+  }
+
+  return { next: applied.length > 0 || earlier.length > 0 ? [{ kind: "verify" }] : [], update };
+}
+
+// The course holds changes QA wrote but could not read back, so QA's copy no
+// longer matches it: the run stops instead of asking a person to approve that
+// copy. The tokens the revision agent used still count.
+function unreadAfterWriting(
+  source: Pick<LessonContentSource, "kind">,
+  applied: Revision[],
+  error: unknown,
+  agent: RevisionResult | null,
+): StepResult {
+  const where = source.kind === "workspace_setup" ? "the course setup" : "Kyron";
+  const stop = blocked(
+    `QA wrote ${applied.length} change(s) to ${where} (${applied.map(describeChange).join(", ")}) but could not read the course back (${describeError(error).replace(/[.\s]+$/, "")}). Run QA again so it checks the course as ${where === "Kyron" ? "Kyron has it" : "it is"} now.`,
+  );
+
+  return { ...stop, update: (current) => stop.update(addUsage(current, agent?.usage ? [agent.usage] : [])) };
 }
 
 // An independent check of the changes just written. A change judged to
@@ -698,7 +771,8 @@ async function verifyStep(run: StoredQaRun, lesson: QaLesson, source: LessonCont
       protectedField: false,
     };
 
-    if (change.before && (await applyPatch(source, lesson, undo)).status === "applied") {
+    // A blank slide's old value is "": still a value to put back.
+    if (change.before !== null && change.before !== undefined && (await applyPatch(source, lesson, undo)).status === "applied") {
       reverted.push(undo);
     }
   }
@@ -1161,9 +1235,15 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
           // The minors in the failed round, with the course's spend read when
           // the step failed: a minor the budget kept out is left untouched.
           const autoMinorIds = new Set(autoMinors(current, courseShareUsed).map((finding) => finding.id));
+          // Changes the round wrote before a write failed are kept: their
+          // findings count as applied, and the independent check and the
+          // re-check run on them next.
+          const kept = current.unverifiedChanges ?? [];
+          const written = new Set(kept.flatMap((change) => change.findingIds));
           const unresolved = current.findings
-            .filter((finding) => isRevisable(finding) || autoMinorIds.has(finding.id))
+            .filter((finding) => !written.has(finding.id) && (isRevisable(finding) || autoMinorIds.has(finding.id)))
             .map((finding) => finding.id);
+          const reason = isKyronThrottled(original) ? `${KYRON_THROTTLED}.` : message;
 
           return appendEvent(
             {
@@ -1173,7 +1253,7 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
                       ...finding,
                       proposalAttempted: true,
                       status: "escalated",
-                      escalationReason: `Automatic revision failed: ${message}`,
+                      escalationReason: `Automatic revision failed: ${reason}`,
                     }
                   : // A suggestion a person applied stays a suggestion; it never
                     // blocks submission. A minor QA tried to fix gets a note and
@@ -1181,15 +1261,16 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
                     {
                       ...finding,
                       status: "open",
-                      escalationReason: `Not applied: ${message}`,
+                      escalationReason: `Not applied: ${reason}`,
                       proposalAttempted: autoMinorIds.has(finding.id) || finding.proposalAttempted,
                     },
               ),
               // The failed round counts, so it is not started again without end.
               revisionRounds: (current.revisionRounds ?? 0) + 1,
+              pendingSteps: kept.length > 0 ? [{ kind: "verify" }, ...current.pendingSteps] : current.pendingSteps,
             },
             "error",
-            `Revision failed: ${message}`,
+            `Revision failed: ${reason}`,
           );
         },
       };
@@ -1554,25 +1635,47 @@ function decideRevision(
 }
 
 // Writes changes in order. A concurrent edit stops the round so nothing is
-// written over a person's change.
+// written over a person's change. A write that throws (Kyron too busy, the
+// lesson changed under the write, a dropped connection) stops it too, and the
+// changes written before it come back with the error, so they are kept.
 async function applyRevisions(
   source: LessonContentSource,
   lesson: QaLesson,
   revisions: Revision[],
-): Promise<{ applied: Revision[]; failure: RevisionFailure | null }> {
+): Promise<{ applied: Revision[]; failure: RevisionFailure | null; writeError: { error: unknown } | null }> {
   const applied: Revision[] = [];
 
   for (const revision of revisions) {
-    const result = await applyPatch(source, lesson, revision);
+    let result: PatchResult;
+
+    try {
+      result = await applyPatch(source, lesson, revision);
+    } catch (error) {
+      return { applied, failure: null, writeError: { error } };
+    }
 
     if (result.status !== "applied") {
-      return { applied, failure: { revision, message: result.message } };
+      return { applied, failure: { revision, message: result.message }, writeError: null };
     }
 
     applied.push(revision);
   }
 
-  return { applied, failure: null };
+  return { applied, failure: null, writeError: null };
+}
+
+// How a refused or failed write reads on the timeline and the QA record.
+const KYRON_THROTTLED = "Kyron refused the change: too many requests";
+
+// Kyron still answered "too many requests" (HTTP 429) after the Kyron
+// client's own pauses and retries.
+function isKyronThrottled(error: unknown): boolean {
+  return error instanceof KyronMcpError && /\bHTTP 429\b/.test(error.message);
+}
+
+// A failed write in words for the course team, without a closing full stop.
+function writeFailureReason(error: unknown): string {
+  return isKyronThrottled(error) ? KYRON_THROTTLED : describeError(error).replace(/[.\s]+$/, "");
 }
 
 // What one revision round means for a finding: applied (re-checked next),
@@ -1728,7 +1831,13 @@ function notTestedOutput(
       "setup.scope-fit",
       "setup.title-clear",
     ],
-    structural: ["structure.required-fields", "structure.no-placeholders", "structure.question-integrity"],
+    structural: [
+      "structure.required-fields",
+      "structure.no-placeholders",
+      "structure.question-integrity",
+      "structure.scene-setup",
+      "structure.teaching-content",
+    ],
     length: ["length.video-fit", "length.activity-fit", "length.practice-fit"],
     alignment: ["alignment.objective-coverage", "pedagogy.audience-fit"],
     assessment: ["assessment.key-correct", "assessment.single-best-answer"],

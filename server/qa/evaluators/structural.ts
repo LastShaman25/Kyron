@@ -1,8 +1,9 @@
 import "server-only";
 
-import type { QaActivity } from "@/types/api";
+import type { QaActivity, QaScene } from "@/types/api";
 
 import { readActivityField } from "../snapshot";
+import { lessonTerms, nearDuplicate, teachingProblem } from "../teaching-content";
 import { truncate } from "./lesson-text";
 import type {
   CheckDraft,
@@ -37,6 +38,12 @@ export async function evaluateStructure({
 }: EvaluationInput): Promise<EvaluationOutput> {
   const checks: CheckDraft[] = [];
   const findings: FindingDraft[] = [];
+  // The lesson's subject as its title, objectives and topics name it.
+  const subject = [
+    snapshot.lesson.title,
+    ...snapshot.lesson.learningObjectives,
+    ...(snapshot.lesson.sections ?? []).map((section) => section.topic),
+  ];
 
   for (const activity of snapshot.activities) {
     const missing = snapshot.missingFields.filter(
@@ -46,6 +53,9 @@ export async function evaluateStructure({
     const integrityProblems = findQuestionProblems(activity);
     const setupProblems = findSceneSetupProblems(activity);
     const setupKnown = (activity.scenes ?? []).some((scene) => scene.layout !== undefined);
+    // Not the activity's title: a Kyron conversation is named after its
+    // question, which would make the whole question look like subject words.
+    const teaching = findTeachingProblems(activity, lessonTerms(subject));
 
     checks.push(
       check("structure.required-fields", activity.id, missing.length === 0 ? "pass" : "fail",
@@ -71,6 +81,16 @@ export async function evaluateStructure({
         activity.id,
         !setupKnown ? "not_applicable" : setupProblems.length === 0 ? "pass" : "fail",
         setupProblems[0]?.message ?? "Every scene is generated and set up for its layout.",
+      ),
+      check(
+        "structure.teaching-content",
+        activity.id,
+        teaching.checked === 0 ? "not_applicable" : teaching.problems.length === 0 ? "pass" : "fail",
+        teaching.checked === 0
+          ? "No narration, on-screen text or question text to check."
+          : teaching.problems.length === 0
+            ? "The text teaches the topic in the course's own words."
+            : `${teaching.problems[0].rationale}${teaching.problems.length > 1 ? ` (and ${teaching.problems.length - 1} more)` : ""}`,
       ),
     );
 
@@ -119,83 +139,268 @@ export async function evaluateStructure({
         ...finding({
           criterionId: "structure.scene-setup",
           activityId: activity.id,
-          fieldPath: `scenes.${problem.sceneId}.setup`,
+          fieldPath: `scenes.${problem.sceneId}.${problem.field}`,
           severity: problem.severity,
           observedText: null,
           expectedBehavior: problem.expected,
           rationale: `${problem.label}: ${problem.message}`,
           quote: `${problem.label}: ${problem.message}`,
         }),
-        // QA cannot add pictures or regenerate scenes (that would render), so a
-        // blocking setup problem is listed as not fixed by QA and left for the
-        // person's check of the content and scenes.
-        ...(problem.severity === "major"
-          ? {
-              escalationReason: `${problem.label}: ${problem.message} QA cannot add pictures or regenerate scenes, so this is left for your check of the content and scenes.`,
-            }
+        // QA cannot add pictures, set layouts or regenerate scenes (that would
+        // render), so such a problem is listed as not fixed by QA and left for
+        // the person's check of the content and scenes. A blank text slide
+        // only needs text, which QA writes itself.
+        ...(problem.escalation
+          ? { escalationReason: `${problem.label}: ${problem.message} ${problem.escalation}` }
           : {}),
       })),
+      // QA rewrites these itself, so no escalation reason.
+      ...teaching.problems.map((problem) =>
+        finding({
+          criterionId: "structure.teaching-content",
+          activityId: activity.id,
+          fieldPath: problem.fieldPath,
+          // Filler and talk about the source block; a likely repeat is minor.
+          severity: problem.repeat ? "minor" : "major",
+          observedText: truncate(problem.text, 400),
+          expectedBehavior: problem.expected,
+          rationale: problem.rationale,
+          quote: truncate(problem.text, 400),
+        }),
+      ),
     );
   }
 
   return { checks, findings, usage: [] };
 }
 
-// Layouts that show the scene's picture.
-const PICTURE_LAYOUTS = new Set(["image_info", "full_bleed_image"]);
+// What a scene's slide shows, by its Kyron layout: a picture ("image_left",
+// "image_full", and the older "image_info" and "full_bleed_image") or text
+// ("text_left", "text_center", "text_bottom", "text_info"). Other layouts,
+// such as the title slide ("intro"), need neither.
+function layoutFamily(layout: string): "picture" | "text" | null {
+  if (layout.includes("image") || layout.includes("bleed")) {
+    return "picture";
+  }
+
+  return layout.startsWith("text_") ? "text" : null;
+}
 
 type SceneSetupProblem = {
   sceneId: string;
   // "Scene N (title)", numbered as the review page shows the scenes.
   label: string;
+  // The field the finding names: the scene's setup, which QA cannot change,
+  // or its on-screen text, which QA can write.
+  field: "setup" | "onScreenText";
   severity: FindingDraft["severity"];
   message: string;
   expected: string;
+  // What the person does in Kyron when QA cannot fix it; null when QA can.
+  escalation: string | null;
 };
 
-// Each scene's setup as Kyron generated it: generated at all, a picture where
-// the layout shows one, and something to say or show (waiting videos are meant
-// to be silent). Scenes read before the setup was recorded are skipped.
+const LEFT_FOR_PERSON = "so this is left for your check of the content and scenes.";
+
+// Each scene's setup as Kyron generated it: generated at all, with a slide
+// layout, a picture on a picture slide, text on a text slide (blank text
+// slides go with Kyron failing to make the scene's avatar video), and
+// something to say or show. Waiting videos are silent by design, so they need
+// no text. Scenes read before the setup was recorded are skipped.
 function findSceneSetupProblems(activity: QaActivity): SceneSetupProblem[] {
   return (activity.scenes ?? []).flatMap((scene, index): SceneSetupProblem[] => {
     if (scene.layout === undefined) {
       return [];
     }
 
-    const label = `Scene ${index + 1}${scene.title ? ` (${scene.title})` : ""}`;
+    const problem = (details: Omit<SceneSetupProblem, "sceneId" | "label">): SceneSetupProblem[] => [
+      { sceneId: scene.id, label: sceneLabel(scene, index), ...details },
+    ];
+    const waiting = scene.part.endsWith("wait_video");
+
+    const blankTextSlide =
+      typeof scene.layout === "string" && layoutFamily(scene.layout) === "text" && !waiting && !scene.onScreenText?.trim();
+    const blankSlideProblem = (): SceneSetupProblem[] =>
+      problem({
+        field: "onScreenText",
+        severity: "major",
+        message: "This scene is a text slide with no text on it, so the slide would be blank and Kyron may fail to generate the scene.",
+        expected: "On-screen text for a text slide.",
+        escalation: null,
+      });
 
     if (scene.generationFailed) {
-      return [{
-        sceneId: scene.id,
-        label,
-        severity: "major",
-        message: "Kyron did not finish generating this scene, so it cannot render.",
-        expected: "A scene Kyron generated without errors.",
-      }];
+      return [
+        ...problem({
+          field: "setup",
+          severity: "major",
+          message: "Kyron did not finish generating this scene, so it cannot render.",
+          expected: "A scene Kyron generated without errors.",
+          escalation: `Regenerate the scene in Kyron. QA cannot regenerate scenes, ${LEFT_FOR_PERSON}`,
+        }),
+        // A blank text slide is a likely cause: QA can give it its text before
+        // the scene is regenerated.
+        ...(blankTextSlide ? blankSlideProblem() : []),
+      ];
     }
 
-    if (scene.layout && PICTURE_LAYOUTS.has(scene.layout) && scene.hasImage === false) {
-      return [{
-        sceneId: scene.id,
-        label,
+    // A silent waiting video may have no slide; every other scene needs one.
+    if (scene.layout === null && !waiting) {
+      return problem({
+        field: "setup",
+        severity: "major",
+        message: "Kyron did not give this scene a slide layout, so it may render without a slide.",
+        expected: "A slide layout for every scene.",
+        escalation: `Regenerate the scene in Kyron. QA cannot set layouts or regenerate scenes, ${LEFT_FOR_PERSON}`,
+      });
+    }
+
+    const family = scene.layout === null ? null : layoutFamily(scene.layout);
+
+    if (family === "picture" && !scene.hasImage) {
+      return problem({
+        field: "setup",
         severity: "major",
         message: "This scene's layout shows a picture, but the scene has none, so the video would show an empty frame.",
         expected: "A picture for a scene whose layout shows one.",
-      }];
+        escalation: `Regenerate the scene's picture in Kyron. QA cannot add pictures, ${LEFT_FOR_PERSON}`,
+      });
     }
 
-    if (!scene.part.endsWith("wait_video") && !scene.narration && !scene.onScreenText) {
-      return [{
-        sceneId: scene.id,
-        label,
+    if (family === "text" && blankTextSlide) {
+      return blankSlideProblem();
+    }
+
+    if (!waiting && !scene.narration && !scene.onScreenText) {
+      return problem({
+        field: "setup",
         severity: "minor",
         message: "This scene has neither narration nor on-screen text.",
         expected: "Narration or on-screen text for every scene.",
-      }];
+        escalation: null,
+      });
     }
 
     return [];
   });
+}
+
+// "Scene N (title)", numbered as the review page shows the scenes.
+function sceneLabel(scene: QaScene, index: number): string {
+  return `Scene ${index + 1}${scene.title ? ` (${scene.title})` : ""}`;
+}
+
+type TeachingIssue = {
+  fieldPath: string;
+  text: string;
+  rationale: string;
+  expected: string;
+  // A likely repeat of an earlier scene, rather than filler.
+  repeat?: boolean;
+};
+
+const SCENE_NARRATION_EXPECTED = "Narration that teaches the scene's topic (its title and slide) in the course's own words.";
+
+// Learner-facing text that teaches nothing: lines that only say what the
+// course or its subject is, talk to learners about the reference or source,
+// and scenes that repeat an earlier scene of the activity. QA's own fixes once
+// wrote such lines over real narration (Dec 2026), so every lesson is checked.
+// The format's opening and closing pages never reach the snapshot
+// (mapKyronActivity drops them), so their welcome lines are not checked.
+// Fields the source derives itself (a vocabulary list) are left alone.
+function findTeachingProblems(
+  activity: QaActivity,
+  terms: ReadonlySet<string>,
+): { checked: number; problems: TeachingIssue[] } {
+  const scenes = activity.scenes ?? [];
+  const readOnly = new Set(activity.readOnlyFields ?? []);
+  const problems: TeachingIssue[] = [];
+  let checked = 0;
+
+  // Returns whether the text has a problem, and records it.
+  const inspect = (fieldPath: string, subject: string, expected: string): boolean => {
+    const text = readActivityField(activity, fieldPath);
+
+    if (!text?.trim() || readOnly.has(fieldPath)) {
+      return false;
+    }
+
+    checked += 1;
+
+    const problem = teachingProblem(text, terms);
+
+    if (problem) {
+      const quoted = `"${truncate(text.trim(), 300)}"`;
+
+      problems.push({
+        fieldPath,
+        text,
+        expected,
+        rationale:
+          problem === "source_talk"
+            ? `${subject} tells learners about the reference or the source: ${quoted}`
+            : `${subject} only talks about the course or its subject instead of teaching: ${quoted}`,
+      });
+    }
+
+    return problem !== null;
+  };
+
+  scenes.forEach((scene, index) => {
+    const label = sceneLabel(scene, index);
+    const fieldPath = `scenes.${scene.id}.narration`;
+    const filler = inspect(fieldPath, label, SCENE_NARRATION_EXPECTED);
+    // One finding per field: filler is named as filler, even when repeated.
+    const earlier = filler || readOnly.has(fieldPath) ? -1 : repeatedScene(scenes, index, terms);
+
+    if (earlier >= 0) {
+      problems.push({
+        fieldPath,
+        text: scene.narration ?? "",
+        expected: SCENE_NARRATION_EXPECTED,
+        rationale: `${label} nearly repeats ${lowerFirst(sceneLabel(scenes[earlier], earlier))}.`,
+        repeat: true,
+      });
+    }
+
+    inspect(
+      `scenes.${scene.id}.onScreenText`,
+      `The on-screen text of ${lowerFirst(label)}`,
+      "On-screen text that teaches the scene's topic in the course's own words.",
+    );
+  });
+
+  // With scenes, the activity's narration and on-screen text are the scenes'
+  // joined text, already checked scene by scene.
+  if (scenes.length === 0) {
+    inspect("narration", "The narration", "Narration that teaches the activity's topic in the course's own words.");
+    inspect("onScreenText", "The on-screen text", "On-screen text that teaches the activity's topic in the course's own words.");
+  }
+
+  inspect("question.prompt", "The question", "A question about the lesson's topic, in the course's own words.");
+  inspect(
+    "question.rationale",
+    "The answer explanation",
+    "An explanation that teaches why the answer is right, in the course's own words.",
+  );
+
+  return { checked, problems };
+}
+
+// The earlier scene of the activity whose narration this scene's narration
+// nearly repeats, or -1.
+function repeatedScene(scenes: QaScene[], index: number, terms: ReadonlySet<string>): number {
+  const narration = scenes[index].narration?.trim();
+
+  return narration
+    ? scenes.findIndex(
+        (other, otherIndex) => otherIndex < index && nearDuplicate(narration, other.narration ?? "", undefined, terms),
+      )
+    : -1;
+}
+
+function lowerFirst(text: string): string {
+  return `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
 }
 
 // Placeholders and nonsense in learner-facing text, one per field. Kyron

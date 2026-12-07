@@ -155,6 +155,16 @@ describe("structural rules", () => {
       ["structure.no-placeholders", "fixes", "major"],
     ]);
     expect(result.checks.find((check) => check.activityId === "intro" && check.criterionId === "structure.no-placeholders")?.status).toBe("pass");
+    // Real teaching, even with a placeholder in it, is not filler.
+    expect(
+      result.checks
+        .filter((check) => check.criterionId === "structure.teaching-content")
+        .map((check) => [check.activityId, check.status]),
+    ).toEqual([
+      ["intro", "pass"],
+      ["bad-key", "pass"],
+      ["fixes", "pass"],
+    ]);
     expect(result.usage).toEqual([]);
   });
 

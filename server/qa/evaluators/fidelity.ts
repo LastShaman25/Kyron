@@ -3,6 +3,7 @@ import "server-only";
 import type { QaActivity, QaReference } from "@/types/api";
 
 import { nullableString, objectSchema, runStructuredModel } from "../model";
+import { isRequestOnly } from "../reference-kinds";
 import { containsQuote, renderLesson, selectActivities } from "./lesson-text";
 import {
   activityContainsQuote,
@@ -19,6 +20,9 @@ import type {
 } from "./types";
 
 const MAX_REFERENCE_CHARACTERS = 150_000;
+
+export const REQUEST_ONLY_NOTE =
+  "Only a request was given, with no source material, so claims can't be checked against a source.";
 
 type Claim = {
   activityId: string;
@@ -69,6 +73,16 @@ export async function evaluateFidelity({
       checks: activities.map((activity) =>
         check(activity.id, "not_tested", "No approved references were supplied."),
       ),
+      findings: [],
+      usage: [],
+    };
+  }
+
+  // A one-line prompt names the topic, not the facts: every real sentence
+  // would be "unsupported", and fixing those deleted the teaching (Dec 2026).
+  if (isRequestOnly(snapshot.references)) {
+    return {
+      checks: activities.map((activity) => check(activity.id, "not_tested", REQUEST_ONLY_NOTE)),
       findings: [],
       usage: [],
     };

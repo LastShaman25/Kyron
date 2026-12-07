@@ -60,7 +60,7 @@ export function activityFieldPaths(activity: QaActivity): string[] {
     ...PATCHABLE_ACTIVITY_FIELDS.filter((fieldPath) => readActivityField(activity, fieldPath) !== null),
     ...(activity.scenes ?? []).flatMap((scene) =>
       (["narration", "title", "onScreenText"] as const)
-        .filter((field) => scene[field] !== null)
+        .filter((field) => sceneFieldValue(scene, field) !== null)
         .map((field) => `scenes.${scene.id}.${field}`),
     ),
     ...(activity.terms ?? []).flatMap((term) => [`vocabulary.${term.id}.term`, `vocabulary.${term.id}.definition`]),
@@ -204,7 +204,9 @@ export function hashPacket(packet: LessonPacket): string {
       JSON.stringify({
         lesson: packet.lesson,
         activities: packet.activities,
-        references: packet.references,
+        // Only what a reference says counts: whether it is a request or
+        // material is derived, and changing it must not look like an edit.
+        references: packet.references.map(({ text, title }) => ({ title, text })),
       }),
     )
     .digest("hex");
@@ -241,6 +243,20 @@ function sortedJson(value: unknown): string {
   );
 }
 
+// A text slide with nothing on it reads as empty text, not as a missing field,
+// so QA can give the slide its text (a blank text slide can make Kyron fail
+// to generate the scene).
+function sceneFieldValue(
+  scene: NonNullable<QaActivity["scenes"]>[number],
+  field: "narration" | "title" | "onScreenText",
+): string | null {
+  const value = scene[field];
+
+  return value === null && field === "onScreenText" && typeof scene.layout === "string" && scene.layout.startsWith("text_")
+    ? ""
+    : value;
+}
+
 export function readActivityField(
   activity: QaActivity,
   fieldPath: string,
@@ -251,7 +267,7 @@ export function readActivityField(
   if (scene) {
     const match = (activity.scenes ?? []).find((candidate) => candidate.id === scene[1]);
 
-    return match ? match[scene[2] as "narration" | "title" | "onScreenText"] : null;
+    return match ? sceneFieldValue(match, scene[2] as "narration" | "title" | "onScreenText") : null;
   }
 
   if (term) {
