@@ -9,7 +9,7 @@ import type {
   QaStepKind,
 } from "@/types/api";
 
-export type ScriptEvaluatorId = Exclude<QaEvaluatorId, "media" | "human">;
+export type ScriptEvaluatorId = Exclude<QaEvaluatorId, "media" | "pictures" | "human">;
 
 // Work the pipeline still has to do for a run, processed one step per tick.
 export type QaStep =
@@ -22,7 +22,33 @@ export type QaStep =
   | { kind: "video_request" }
   | { kind: "video_poll"; attempt: number }
   | { kind: "media_check" }
-  | { kind: "finalize" };
+  | { kind: "finalize" }
+  | { kind: "pictures"; attempt: number };
+
+// One scene picture of a generated Kyron course, through the picture check
+// (scene-pictures.ts): waiting to be looked at; clean; showing stray text, its
+// redraw to be asked for in the next step (saved first, so an interrupted
+// step never asks twice); being redrawn by Kyron; flagged for a person (still
+// showing it after the redraw, or not redrawn); or not checked (no picture to
+// read, or the reads and checks kept failing).
+export type PictureCheck = {
+  activityId: string;
+  sceneId: string;
+  // The activity's video part the scene is in, as Kyron names it ("lecture_video").
+  part: string;
+  title: string | null;
+  status: "pending" | "clean" | "redraw_due" | "redrawing" | "flagged" | "unchecked";
+  redraws: number;
+  // Reads or checks of this picture that failed.
+  failures: number;
+  // What the check saw (a flagged picture's finding quotes it).
+  problem: string | null;
+  // The picture's bytes' SHA-256 when it showed stray text: a redraw is done
+  // when Kyron serves a different picture. Never its link.
+  redrawnFrom: string | null;
+  // When Kyron was asked to redraw it (ISO time).
+  redrawRequestedAt: string | null;
+};
 
 // Every step kind is one the page knows how to place.
 type AssertStepKinds<T extends QaStepKind> = T;
@@ -61,6 +87,8 @@ export type StoredQaRun = QaRun & {
   // When a pass started this stopped check again after Kyron was connected:
   // a pass running at the same time skips it, so a course gets one new check.
   restartClaimedAt?: string | null;
+  // The scene picture check, while it runs and after (Kyron lesson runs).
+  pictureChecks?: PictureCheck[];
 };
 
 // What a content source keeps between the status checks of one render. For

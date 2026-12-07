@@ -4,6 +4,8 @@ import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import { resolveContentSource } from "@/server/qa/content-sources";
 import { applyKyronVideoFormat, type KyronFormatOutcome } from "@/server/qa/kyron-lesson";
 import { listRuns } from "@/server/qa/repository";
+import { courseWasRendered } from "@/server/qa/run-records";
+import { describeTemplateSettings } from "@/server/qa/scene-layouts";
 import type { QaLesson, QaVideoFormatResult, VideoFormat } from "@/types/api";
 import { VIDEO_FORMAT_LABELS } from "@/types/api";
 
@@ -11,10 +13,12 @@ import { describePages, formatSetupFor } from "./setup";
 
 // Applies the draft's chosen video format in Kyron before QA reads the
 // generated template, so QA and the person review it as it will look. Never
-// throws: a problem is reported on the run and QA goes on. The background is
-// set only before any render, because a new background makes Kyron re-render
-// every video; the opening and closing pages are added and repaired every
-// time, since the next approved render redraws every video anyway.
+// throws: a problem is reported on the run and QA goes on. The lesson's
+// template settings (background, doodle texture, logo) and the scenes that
+// hid the template change only before any render, because a new background
+// makes Kyron re-render every video; the opening and closing pages are added
+// and repaired every time, since the next approved render redraws every video
+// anyway.
 export async function applyVideoFormatForLesson(lesson: QaLesson): Promise<QaVideoFormatResult | null> {
   if (!lesson.workspaceId || !lesson.kyronLessonId) {
     return null;
@@ -37,12 +41,7 @@ export async function applyVideoFormatForLesson(lesson: QaLesson): Promise<QaVid
   try {
     // Any earlier check of this draft that rendered, or whose approval
     // started a render (an approval made while rendering was off did not).
-    const runs = await listRuns({ workspaceId: workspace.id, target: "lesson" });
-    const rendered = runs.some(
-      (run) =>
-        (run.videoRequests ?? 0) > 0 ||
-        (run.renderApproval?.status === "approved" && !run.renderApproval.renderingOff),
-    );
+    const rendered = courseWasRendered(await listRuns({ workspaceId: workspace.id, target: "lesson" }));
     const source = await resolveContentSource("kyron_mcp", lesson);
 
     if (!source.writable) {
@@ -79,6 +78,12 @@ export function formatStatus(outcome: KyronFormatOutcome): [QaVideoFormatResult[
   const pages = [outcome.opening, outcome.closing];
   const details = [
     outcome.theme === "applied" ? "background page added behind every scene" : "background page behind every scene",
+    ...describeTemplateSettings(outcome.settings, outcome.theme === "applied"),
+    ...(outcome.scenesMoved > 0
+      ? [
+          `${outcome.scenesMoved} full-image scene${outcome.scenesMoved === 1 ? "" : "s"} moved to Image Left, so the template shows behind ${outcome.scenesMoved === 1 ? "it" : "them"}`,
+        ]
+      : []),
     ...describePages(outcome),
   ].join("; ");
 
@@ -86,7 +91,11 @@ export function formatStatus(outcome: KyronFormatOutcome): [QaVideoFormatResult[
     return ["incomplete", details];
   }
 
-  const changed = outcome.theme === "applied" || pages.some((page) => page.status === "added" || page.status === "repaired");
+  const changed =
+    outcome.theme === "applied" ||
+    outcome.settings.length > 0 ||
+    outcome.scenesMoved > 0 ||
+    pages.some((page) => page.status === "added" || page.status === "repaired");
 
   return [changed ? "applied" : "already_applied", details];
 }

@@ -23,6 +23,7 @@ export function formatSetupFor(format: VideoFormat, courseName: string): KyronFo
     background: () => readFormatPage(format, "background"),
     opening: () => renderFormatCard(format, "beginning", courseName),
     closing: () => renderFormatCard(format, "ending", courseName),
+    logo: () => readFormatPage(format, "logo"),
     openingNarration: `Welcome to ${courseName.trim() || "this course"}.`,
     closingNarration: "Thank you for watching.",
   };

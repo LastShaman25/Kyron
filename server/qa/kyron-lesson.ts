@@ -9,7 +9,9 @@ import type { KyronBuildCheck, QaActivity, QaActivityType, QaLessonContent, QaQu
 
 import { ContentConflictError, RenderNotSentError } from "./content-errors";
 import {
+  besideTemplateSetup,
   closingTarget,
+  coversTemplate,
   FORMAT_CLOSING_TITLE,
   FORMAT_OPENING_TITLE,
   FORMAT_PAGE_SETUP,
@@ -20,6 +22,8 @@ import {
   openingTarget,
   pageRepairs,
   parseThemeLayouts,
+  type TemplateSetting,
+  templateSettingNeeds,
   type ThemeLayout,
 } from "./scene-layouts";
 import { MAX_FIELD_LENGTH, readActivityField, readLessonField, replaceOnce } from "./snapshot";
@@ -481,10 +485,11 @@ export type KyronFormatSetup = {
   primaryColor: string;
   textColor: string;
   // 1920x1080 PNGs, made only when a write needs them: every scene's
-  // background, and the two full-frame pages.
+  // background, and the two full-frame pages; and the template's logo.
   background: () => Promise<Buffer>;
   opening: () => Promise<Buffer>;
   closing: () => Promise<Buffer>;
+  logo: () => Promise<Buffer>;
   openingNarration: string;
   closingNarration: string;
 };
@@ -505,6 +510,11 @@ export type KyronFormatOutcome = {
   // ok: the theme was already set; applied: set now; not_applied: not set,
   // and not allowed to be (videos were rendered).
   theme: "ok" | "applied" | "not_applied";
+  // The template's other lesson settings set now (background picture again,
+  // doodle texture off, logo); the theme itself is told above.
+  settings: TemplateSetting[];
+  // Content scenes moved off "Full Image", where their picture hid the template.
+  scenesMoved: number;
   opening: FormatPageOutcome;
   closing: FormatPageOutcome;
 };
@@ -531,12 +541,16 @@ const NO_PAGE: FormatPageOutcome = { status: "missing", activityName: null, fall
 
 // Applies a video format to a generated lesson, before QA and the person's
 // review: the template's page as the background of every scene (the lesson's
-// custom-background theme; Kyron's own logo off, since the page carries one),
-// an opening page at the start of the course and a closing page at its end,
-// both full-frame ("Full Image", avatar hidden). Pages already there are
-// repaired to that setup: the first pages were written in a layout the theme
-// cannot draw, which made their videos fail. Nothing is rendered: no render
-// flags are sent, and the approved render draws the videos. Safe to repeat.
+// custom-background theme, Kyron's doodle texture off, the template's logo as
+// the lesson's logo, Kyron's logo setting off), content scenes off "Full Image" so their
+// picture no longer hides the template, an opening page at the start of the
+// course and a closing page at its end, both full-frame ("Full Image", avatar
+// hidden). Settings and pages already there are checked and repaired: the
+// first pages were written in a layout the theme cannot draw, which made their
+// videos fail. Lesson settings and scenes change only before any render, since
+// a new background makes Kyron re-render every video. Nothing is rendered: no
+// render flags are sent, and the approved render draws the videos. Safe to
+// repeat.
 export async function applyKyronVideoFormat(
   draftId: number,
   setup: KyronFormatSetup,
@@ -551,32 +565,70 @@ export async function applyKyronVideoFormat(
     // Kyron refuse the write instead of adding a page twice.
     const lockVersion = async () => parseLockVersion(await read("get_lesson_lock_version", { id: lessonId }));
     const readActivity = async (id: number) => asRecord(await read("get_lesson_activity", { id }));
-    const themeOf = async () => readText(asRecord(await read("get_lesson", { id: lessonId }))?.slide_template);
+    const readLesson = async () => asRecord(await read("get_lesson", { id: lessonId }));
     const upload = async (bytes: Buffer, filename: string) => uploadToKyron(write, bytes, filename);
-    let theme: KyronFormatOutcome["theme"] = (await themeOf()) === "custom_background" ? "ok" : "not_applied";
+    const needs = templateSettingNeeds(await readLesson());
+    let theme: KyronFormatOutcome["theme"] = needs.includes("theme") ? "not_applied" : "ok";
+    let settings: TemplateSetting[] = [];
 
-    if (theme === "not_applied" && mayChangeTheme) {
-      const imageSignedId = await upload(await setup.background(), "video-background.png");
+    if (needs.length > 0 && mayChangeTheme) {
+      const background = needs.includes("background") ? await upload(await setup.background(), "video-background.png") : null;
+      const logo = needs.includes("logo") ? await upload(await setup.logo(), "video-logo.png") : null;
       const lock = await lockVersion();
+      // Only what is still missing after the lock, and only with its upload.
+      const fresh = templateSettingNeeds(await readLesson()).filter(
+        (setting) => (setting !== "background" || background) && (setting !== "logo" || logo),
+      );
 
-      if ((await themeOf()) !== "custom_background") {
+      if (fresh.length > 0) {
         await write("update_lesson", {
           id: lessonId,
-          slide_template: "custom_background",
-          image_signed_id: imageSignedId,
-          primary_color: setup.primaryColor,
-          slide_text_color: setup.textColor,
-          should_scenes_show_logo: false,
+          ...(fresh.includes("theme")
+            ? { slide_template: "custom_background", primary_color: setup.primaryColor, slide_text_color: setup.textColor }
+            : {}),
+          ...(fresh.includes("background") ? { image_signed_id: background } : {}),
+          ...(fresh.includes("texture") ? { should_scenes_show_bg_texture: false } : {}),
+          // Kyron's logo stays off: the template's page carries it (see TemplateSetting).
+          ...(fresh.includes("theme") || fresh.includes("logo") ? { should_scenes_show_logo: false } : {}),
+          ...(fresh.includes("logo") ? { logo_image_signed_id: logo } : {}),
           lesson_lock_version: lock,
         });
       }
 
-      theme = "applied";
+      theme = needs.includes("theme") ? "applied" : "ok";
+      settings = fresh.filter((setting) => setting !== "theme");
     }
 
     // Without the template's theme its pages would sit on Kyron's own look.
     if (theme === "not_applied") {
-      return { theme, opening: NO_PAGE, closing: NO_PAGE };
+      return { theme, settings, scenesMoved: 0, opening: NO_PAGE, closing: NO_PAGE };
+    }
+
+    // A scene whose picture fills the frame hides the template: it moves to
+    // "Image Left". Like the settings, only before any render, and not at
+    // render time (the person approved the course as it is).
+    let scenesMoved = 0;
+
+    if (mayChangeTheme && mayAddPages) {
+      for (const activity of lectures) {
+        if (!lectureScenes(await readActivity(activity.id)).some(coversTemplate)) {
+          continue;
+        }
+
+        const lock = await lockVersion();
+        const covering = lectureScenes(await readActivity(activity.id)).filter(coversTemplate);
+
+        if (covering.length === 0) {
+          continue;
+        }
+
+        await write("update_lesson_activity", {
+          id: activity.id,
+          lesson_lock_version: lock,
+          lecture_video: { scenes: covering.map((scene) => ({ id: scene.id, ...besideTemplateSetup(scene) })) },
+        });
+        scenesMoved += covering.length;
+      }
     }
 
     // The pages are looked for in every lecture-style activity, so one is
@@ -709,7 +761,51 @@ export async function applyKyronVideoFormat(
     const opening = await outcome("opening");
     const closing = await outcome("closing");
 
-    return { theme, opening, closing };
+    return { theme, settings, scenesMoved, opening, closing };
+  });
+}
+
+// Asks Kyron to redraw one scene's picture (generate_scene_image), after QA's
+// picture check found stray text in it. Only that scene changes; nothing
+// renders. The scene must still be in the activity's part, or nothing is sent.
+// Returns whether the request was sent.
+export async function requestScenePictureRedraw(activityId: number, part: string, sceneId: number): Promise<boolean> {
+  if (!/^[a-z_]+_video$/.test(part)) {
+    return false;
+  }
+
+  return withKyronWriter(async ({ read, write }) => {
+    // A lock conflict (another write to the lesson in between) means Kyron
+    // applied nothing, so the request is read again and sent once more.
+    for (let attempt = 1; ; attempt += 1) {
+      const activity = asRecord(await read("get_lesson_activity", { id: activityId }));
+      const lessonId = readId(activity?.lesson_id);
+      const scenes = asRecord(activity?.[part])?.scenes;
+      const present = Array.isArray(scenes) && scenes.some((scene) => readId(asRecord(scene)?.id) === sceneId);
+
+      if (!lessonId || !present) {
+        return false;
+      }
+
+      const lock = parseLockVersion(await read("get_lesson_lock_version", { id: lessonId }));
+
+      try {
+        await write("update_lesson_activity", {
+          id: activityId,
+          lesson_lock_version: lock,
+          [part]: { scenes: [{ id: sceneId, generate_scene_image: true }] },
+        });
+
+        return true;
+      } catch (error) {
+        const conflict =
+          error instanceof KyronMcpError && error.code === "KYRON_INVALID_RESPONSE" && CONFLICT_MESSAGE.test(error.message);
+
+        if (!conflict || attempt >= 2) {
+          throw error;
+        }
+      }
+    }
   });
 }
 

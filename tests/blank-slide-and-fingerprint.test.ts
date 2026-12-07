@@ -5,8 +5,15 @@ vi.mock("@/server/qa/repository", () => ({ getRubricApproval: vi.fn(async () => 
 
 import { evaluateStructure } from "@/server/qa/evaluators/structural";
 import { getRubricPack } from "@/server/qa/rubrics";
-import { activityFieldPaths, buildSnapshot, hashPacket, parseLessonPacket, readActivityField } from "@/server/qa/snapshot";
-import type { QaActivity, QaScene } from "@/types/api";
+import {
+  activityFieldPaths,
+  buildSnapshot,
+  hashPacket,
+  parseLessonPacket,
+  readActivityField,
+  reviewFingerprint,
+} from "@/server/qa/snapshot";
+import type { KyronCourseReview, QaActivity, QaScene } from "@/types/api";
 
 import { EXAMPLE_LESSON_PACKET } from "./fixtures/example-lesson-packet";
 
@@ -88,5 +95,36 @@ describe("the content fingerprint", () => {
     expect(hashPacket({ ...packet, references: [{ ...references[0], text: "Something else." }] })).not.toBe(
       hashPacket({ ...packet, references }),
     );
+  });
+});
+
+describe("the review fingerprint of an approved course", () => {
+  it("ignores Kyron's template settings shown since Dec 7, 2026, so earlier approvals still match", () => {
+    const review = {
+      lessonFields: [{ label: "Name", value: "Simple Harmonic Motion" }],
+      presentation: [
+        { label: "Slide template", value: "Custom background" },
+        { label: "Logo on scenes", value: "No" },
+      ],
+      sections: [],
+      misconceptions: [],
+      vocabulary: [],
+      activities: [],
+    } as unknown as KyronCourseReview;
+    const shownNow = {
+      ...review,
+      presentation: [
+        ...review.presentation,
+        { label: "Background picture", value: "Set" },
+        { label: "Doodle background texture", value: "No" },
+        { label: "Logo", value: "The lesson's own" },
+      ],
+    };
+
+    expect(reviewFingerprint(shownNow)).toBe(reviewFingerprint(review));
+    // Other presentation settings still count.
+    expect(
+      reviewFingerprint({ ...review, presentation: [{ label: "Slide template", value: "Doodle" }, review.presentation[1]] }),
+    ).not.toBe(reviewFingerprint(review));
   });
 });

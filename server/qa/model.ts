@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { ResponseInput } from "openai/resources/responses/responses";
+
 import { getOpenAIEnv } from "@/server/env";
 import { createLoggedResponse } from "@/server/llm/openai-client";
 
@@ -40,7 +42,8 @@ export async function runStructuredModel<T>({
   schemaName,
 }: {
   effort?: "medium" | "high";
-  input: string;
+  // Text, or messages with parts (a picture to look at, for one).
+  input: string | ResponseInput;
   instructions: string;
   maxOutputTokens?: number;
   model?: string;

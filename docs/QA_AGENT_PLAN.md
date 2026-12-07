@@ -229,13 +229,35 @@ README). The app is the only caller; models never get tools.
   `regenerate_all_lesson_videos`. Every edit carries the lesson's
   `lock_version`; a refusal becomes a conflict and escalates. Scene narration
   keeps the lecture script in step. Never sent: scene or vocabulary deletion,
-  any `generate_*` flag (refused by the writer), avatar changes, publishing.
+  avatar changes, publishing, and any `generate_*` flag (refused by the
+  writer), with one exception since Dec 7, 2026: `generate_scene_image` on
+  exactly one scene, to redraw a picture the picture check found stray text
+  in (`isScenePictureRedraw`; nothing else may ride along).
 - **Video format** (CPE or Stevens, chosen per draft): before QA reads a
-  generated course, the app uploads the format's pages and sets the lesson's
-  `custom_background` theme with the template page as the background of every
-  scene (`image_signed_id`; Kyron's own logo off), then adds an opening page
+  generated course, the app checks and repairs the lesson's template settings
+  (`templateSettingNeeds`), sending only what is missing:
+  - the `custom_background` theme with the template page as the background of
+    every scene (`image_signed_id`), when Kyron has none. The page carries the
+    template's logo;
+  - Kyron's doodle background texture off (`should_scenes_show_bg_texture:
+    false`): Kyron's own title cards ("doodle scenes") drew it instead of the
+    template;
+  - the template's logo (`assets/video-formats/<format>/logo.png`) as the
+    lesson's own logo (`logo_image_signed_id`) instead of the organization's.
+    Kyron's logo setting stays off (`should_scenes_show_logo: false`), since
+    the pages carry the logo and Kyron has no per-scene switch; Kyron still
+    draws the lesson's logo in the corner of its own title cards, which now
+    shows the template's logo. A person's later choices (the logo switched on,
+    a logo of their own) are left alone.
+
+  Content scenes in "Full Image" (`image_full`) move to "Image Left" (picture
+  shown whole, a hidden presenter back): their picture filled the frame and
+  hid the template. The app then adds an opening page
   at the start of the Introduction (or the first lecture, when the course has
   none) and a closing page at the end of the Conclusion (or the last lecture).
+  Settings and scene moves happen only before any render, and not at render
+  time. "Check content & scenes" lists Kyron's own values (background picture
+  set, doodle texture, whose logo).
   The pages are `image_full` scenes with the avatar hidden: the
   custom-background theme draws only `text_left`, `text_center`,
   `text_bottom`, `image_left` and `image_full`, and a scene in any other
@@ -248,119 +270,25 @@ README). The app is the only caller; models never get tools.
   two pages, but "Scenes are set up correctly" checks them and every scene's
   layout against the theme's layouts, read from Kyron with the course
   (`list_scene_layout_previews`, names only).
-- **Protected**: answer keys and lesson settings (`lesson.title`, `audience`,
-  `objective`) are marked as high-impact on each change and applied
-  automatically like other fixes (since Nov 4, 2026).
-- **Switches**: `QA_KYRON_WRITES` and `QA_KYRON_VIDEO`, each `off`,
-  `test-only` (drafts named "[QA Test] …") or `all`. Both default to `all` when
-  unset or empty (since Nov 13, 2026; before, `test-only` and `off`). An
-  explicit value wins over the default, so `QA_KYRON_VIDEO=off` is the kill
-  switch; any other value counts as off. Rendering also needs writes, uses
-  Kyron credits and starts only after a person approves the content and
-  scenes. Without write permission or outside the switch, fixes are saved as
-  proposed versions.
-
-## Independent verifier
-
-After the revision agent writes changes, `server/qa/verifier.ts` reviews each
-one in a fresh call with different instructions and high reasoning effort
-(purpose `qa.verify`): resolves, partial, does not resolve, or introduces an
-error. A change that introduces an error is written back to its previous value,
-saved as a version by "QA verifier", and its findings go back to the revision
-agent with the verifier's reason. A finding still failing after two attempts
-escalates (on a generated Kyron course: recorded as not fixed by QA).
-
-## Video and narration loop
-
-When QA has finished its own checks and fixes on a generated Kyron lesson, the
-run waits in **Awaiting approval** (`QaRun.renderApproval`): the workspace owner
-opens `/drafts/[id]/review` (step 4, "Check content & scenes"), checks the
-course content and approves it (`POST /api/qa/runs/[id]/approve-render`). That
-approval is the only decision a person makes on a generated course. The page
-shows the course content only, as QA left it after its fixes:
-
-- **Course:** the lesson fields.
-- **Presentation:** Kyron's settings and the video format (the CPE or Stevens
-  background, opening and closing pages, as found in the course).
-- **Assets by topic:** each topic's objectives, enduring understandings and
-  essential questions, then each asset: its scenes by video part (setup,
-  on-screen text, narration, and its picture, which loads as it scrolls into
-  view), or its script;
-  questions with their options, correct answers and explanation or model
-  answer; model answers, question bank, knowledge and misconceptions.
-- **Vocabulary** and **lesson misconceptions**.
-
-The approval card says what approving does: with rendering on it renders the
-videos (Kyron credits); with rendering off it records the approval and renders
-nothing. QA's findings and fixes are not on this page: they are on the QA
-record (below), linked from it.
-
-The content comes from a review copy QA stores on its snapshot (`review`),
-built from the same Kyron read as QA's own checked content and without links.
-`GET /api/qa/runs/[id]/course-review` serves it once per approval snapshot,
-outside the polled run data. A check made before the review copy existed reads
-the draft once and keeps the copy only while QA's content hash still matches.
-A scene's picture loads on its own as it scrolls into view (in a fixed 16:9
-box, so the page does not move). The server serves only a scene that is in
-that run's review copy, reads its activity from Kyron (read-only), and streams
-the picture through `GET /api/qa/runs/[id]/scene-picture` (https only; PNG,
-JPEG, WebP or GIF; at most 10 MB; 20 s). An activity's picture links are kept
-in server memory for 60 s, so its scenes' pictures cost one Kyron read; a kept
-link Kyron refuses (it may have expired) is read once more. The signed link
-never reaches the browser, the database or the logs. The CPE/Stevens
-background is the app's own file (`GET /api/qa/runs/[id]/format-background`)
-and loads on its own too.
-
-The approval is refused if the lesson changed in Kyron since QA checked it,
-in QA's checked content (`contentHash`) or in the review copy (`reviewHash`,
-which leaves out what Kyron changes on its own: render status, pictures, the
-unpublished flag); QA then checks it again. Only then does the run ask Kyron to render the lesson,
-check the render status every 30 s, and compare Kyron's captions with the
-approved script. The render is still running while `validate_lesson` lists a
-missing video for an activity that has not failed; it failed when a narrated
-video part (or its activity) reports `"error"`, and the failure names those
-videos plus Kyron's own reason when its draft status gives one. A finished
-result counts only once the render was seen in progress (or after 10 checks),
-because right after the request Kyron can still show the previous render. A
-video already in error before the request (read just before it, saved with
-the request marker) counts as failed again only after it was seen rendering.
-Once everything else is over, a new failure is reported at once (with that
-video); otherwise the run waits on the old error for 5 minutes after other
-videos were seen rendering, or 20 minutes if none were, then reports that
-Kyron still shows an error for it. A check that fails is tried again 30 s
-later: up to 6 times for a Kyron timeout or busy server (including its sign-in
-service), once for anything else, then the run says the video check could not
-finish. An error before the render request is sent (reading the run or the
-budget) is retried and never counted as a render; a refusal before Kyron took
-the request (not connected, rendering off) stops the run and clears the
-request marker. Since Dec 7, 2026:
-- **Marking.** A Kyron check that stops because the Kyron sign-in is missing or
-  no longer works, before anyone approved it, is marked
-  `stopCause: "kyron_sign_in"`. Checks stopped earlier are recognised by the
-  message "Kyron is not connected. Use Connect Kyron first." Approved or
-  rendering checks are not marked: a fresh check would drop the approval or a
-  paid render, so the person chooses **Run QA again**.
-- **Starting again.** A marked check starts again by itself, like Run QA again,
-  when all of these hold:
-  - Kyron was connected after the check began;
-  - it stopped less than 7 days ago;
-  - it is still its course's latest check.
-- **When.** The first pass runs right after **Connect Kyron**: up to 20 checks,
-  none started after 3 minutes. Each worker tick then starts one more. A pass
-  claims a check before starting it (`restartClaimedAt`, checked against the
-  run's version), so two passes never start one course twice. A check that
-  began after the last connect does not count, so a sign-in that fails starts
-  each course again at most once, never in a loop.
-- **What it costs.** Nothing renders without a new approval.
-- **What people see.** The stop message keeps only the cause; the next step
-  (`kyronRestart`: on connect, starting, replaced, or run again) is worked out
-  from the current state and added on the check page, the QA record and the
-  plan page. Approved checks read "… The admin connects Kyron on the Kyron
-  page." Owners are never told "Use Connect Kyron first", which only the admin
-  can do. A missing connection (`kyron_not_connected`) is no longer reported
-  as a missing write permission (`kyron_access`). Approving is off while the
-  missing connection is the named cause; a site switch that is off is named
-  instead.
+- **Scene pictures** (rubric v5, "Scene pictures have no stray text", since
+  Dec 7, 2026, after Kyron drew its color palette with hex codes into a
+  picture): after the text checks, a `pictures` step has the QA model look at
+  every scene picture except the template's pages, three a step, at once
+  (`scene-pictures.ts`). A picture with stray text (color codes or palettes,
+  prompt text, file names, watermarks, interface elements, garbled words) is
+  saved as due for a redraw; the next step asks Kyron to redraw it
+  (`generate_scene_image`), one redraw after another, so an interrupted step
+  never asks twice. QA looks for the new picture (a different file, by
+  SHA-256) every usual wait for Kyron, for 10 minutes at most, and checks it
+  again. No redraw when QA may not write to the course, or once its videos
+  were rendered. A picture that still shows stray text, or was not redrawn,
+  becomes a major finding that goes straight to a person ("Redraw or replace
+  the picture in Kyron Studio"); the course still goes on to the approval. A
+  lost Kyron sign-in stops the run as in every Kyron step; a step that keeps
+  failing ends the check with the open pictures not tested, and QA goes on.
+  A pasted lesson is not held to the rule; a course with no pictures passes
+  it. Kyron's template settings on "Check content & scenes" are left out of
+  the approved course's fingerprint.
 
 While `validate_lesson` is clear, a full check reads every
 activity in full on the first check and after three light checks in a row

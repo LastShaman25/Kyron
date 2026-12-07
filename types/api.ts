@@ -982,7 +982,10 @@ export type QaStepKind =
   | "video_request"
   | "video_poll"
   | "media_check"
-  | "finalize";
+  | "finalize"
+  // Looking at each scene's picture for stray text, and waiting while Kyron
+  // redraws one that has it.
+  | "pictures";
 
 export type QaRunStage =
   | "queued"
@@ -1009,6 +1012,8 @@ export type QaEvaluatorId =
   | "fidelity"
   | "consistency"
   | "media"
+  // The scene picture check of a generated Kyron course.
+  | "pictures"
   | "human";
 
 export type QaCheckStatus =

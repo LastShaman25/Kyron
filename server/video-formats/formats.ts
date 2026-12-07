@@ -37,3 +37,7 @@ export const VIDEO_FORMAT_SPECS: Record<VideoFormat, VideoFormatSpec> = {
 
 export const VIDEO_FORMAT_PAGES = ["beginning", "background", "ending"] as const;
 export type VideoFormatPage = (typeof VIDEO_FORMAT_PAGES)[number];
+
+// The template's logo (assets/video-formats/<format>/logo.png): the lesson's
+// own logo in Kyron, which Kyron draws in the corner of its own title cards.
+export type VideoFormatAsset = VideoFormatPage | "logo";

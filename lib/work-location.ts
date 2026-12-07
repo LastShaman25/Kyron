@@ -63,6 +63,8 @@ export function qaStepLocation(step: QaStepKind, run: QaPlaceRun): WorkLocationI
       );
     case "finalize":
       return at("studio", "finishing the check");
+    case "pictures":
+      return at("studio", "checking the scene pictures");
   }
 }
 

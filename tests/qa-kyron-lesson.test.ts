@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   writes: [] as Array<{ name: string; args: Record<string, unknown> }>,
   writeError: null as Error | null,
+  // Thrown by the next write only.
+  writeErrorOnce: null as Error | null,
   access: "write" as "write" | "read_only" | "not_connected",
   // Kyron's publish check, and render state laid over the fixture activities.
   validation: [] as unknown[],
@@ -125,6 +127,13 @@ vi.mock("@/server/kyron-mcp/service", async () => {
       throw mocks.writeError;
     }
 
+    if (mocks.writeErrorOnce) {
+      const error = mocks.writeErrorOnce;
+
+      mocks.writeErrorOnce = null;
+      throw error;
+    }
+
     mocks.writes.push({ name, args });
 
     if (name === "create_direct_upload") {
@@ -168,6 +177,7 @@ import {
   readKyronLessonRecords,
   readKyronRenderStatus,
   requestKyronRender,
+  requestScenePictureRedraw,
   writeKyronField,
 } from "@/server/qa/kyron-lesson";
 import { buildSnapshot, hashPacket, reviewFingerprint } from "@/server/qa/snapshot";
@@ -178,6 +188,7 @@ import fixture from "./fixtures/kyron-lesson-23930.json";
 beforeEach(() => {
   mocks.writes.length = 0;
   mocks.writeError = null;
+  mocks.writeErrorOnce = null;
   mocks.access = "write";
   mocks.validation = [];
   mocks.render = {};
@@ -810,12 +821,21 @@ describe("reading Kyron's render status", () => {
 });
 
 describe("applying a video format before QA and the review", () => {
+  // A lesson whose template settings are all in place already.
+  const TEMPLATE_READY = {
+    slide_template: "custom_background",
+    custom_video_background_image_url: "https://signed.example/background.png",
+    should_scenes_show_bg_texture: false,
+    should_scenes_show_logo: false,
+    logo_image_overridden: true,
+  };
   const setup = {
     primaryColor: "#A32638",
     textColor: "#363D45",
     background: async () => Buffer.from("background"),
     opening: async () => Buffer.from("opening"),
     closing: async () => Buffer.from("closing"),
+    logo: async () => Buffer.from("logo"),
     openingNarration: "Welcome to Overfitting.",
     closingNarration: "Thank you for watching.",
   };
@@ -852,21 +872,35 @@ describe("applying a video format before QA and the review", () => {
   it("puts the template page in the background of every scene and adds the two full-frame pages, rendering nothing", async () => {
     await expect(applyKyronVideoFormat(14826, setup)).resolves.toEqual({
       theme: "applied",
+      settings: ["background", "texture", "logo"],
+      scenesMoved: 0,
       opening: { status: "added", activityName: "Introduction", fallback: false },
       // No conclusion in this lesson: the closing page follows the last lecture.
       closing: { status: "added", activityName: "Linearity in PDEs", fallback: true },
     });
 
-    expect(byName("create_direct_upload")).toHaveLength(3);
-    expect(uploads).toHaveLength(3);
-    // The page is the lesson's video background, not its logo.
-    expect(byName("update_lesson")[0].args).toMatchObject({
+    expect(byName("create_direct_upload").map((write) => write.args.filename)).toEqual([
+      "video-background.png",
+      "video-logo.png",
+      "opening-page.png",
+      "closing-page.png",
+    ]);
+    expect(uploads).toHaveLength(4);
+    // The page is the lesson's video background; the template's logo is the
+    // lesson's own logo (Kyron's logo setting off: the page carries the logo);
+    // Kyron's doodle texture is off.
+    expect(byName("update_lesson")).toHaveLength(1);
+    expect(byName("update_lesson")[0].args).toEqual({
+      id: 23930,
       slide_template: "custom_background",
-      image_signed_id: "signed-1",
-      should_scenes_show_logo: false,
       primary_color: "#A32638",
+      slide_text_color: "#363D45",
+      image_signed_id: "signed-1",
+      should_scenes_show_bg_texture: false,
+      logo_image_signed_id: "signed-2",
+      should_scenes_show_logo: false,
+      lesson_lock_version: 7,
     });
-    expect(byName("update_lesson")[0].args).not.toHaveProperty("logo_image_signed_id");
 
     const [opening, closing] = byName("update_lesson_activity");
 
@@ -882,7 +916,7 @@ describe("applying a video format before QA and the review", () => {
         scene_layout: "image_full",
         avatar_style: "invisible",
         scene_image_fit: "cover",
-        scene_image_signed_id: "signed-2",
+        scene_image_signed_id: "signed-3",
         scene_narration: "Welcome to Overfitting.",
       },
     ]);
@@ -892,14 +926,14 @@ describe("applying a video format before QA and the review", () => {
         scene_order: 4,
         scene_title: FORMAT_CLOSING_TITLE,
         scene_layout: "image_full",
-        scene_image_signed_id: "signed-3",
+        scene_image_signed_id: "signed-4",
       }),
     ]);
     expect(JSON.stringify(mocks.writes)).not.toMatch(/"generate_|full_bleed_image/);
   });
 
   it("does nothing when the theme and both pages are already in place", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     mocks.extraScenes = {
       "504101": [page(1, FORMAT_OPENING_TITLE)],
       "504105": [page(2, FORMAT_CLOSING_TITLE)],
@@ -907,6 +941,8 @@ describe("applying a video format before QA and the review", () => {
 
     await expect(applyKyronVideoFormat(14826, setup)).resolves.toEqual({
       theme: "ok",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "ok", activityName: "Introduction", fallback: false },
       closing: { status: "ok", activityName: "Linearity in PDEs", fallback: true },
     });
@@ -914,7 +950,7 @@ describe("applying a video format before QA and the review", () => {
   });
 
   it("repairs pages written in a layout the theme cannot draw, changing only their setup", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     mocks.extraScenes = {
       "504101": [page(1, FORMAT_OPENING_TITLE, { scene_layout: "full_bleed_image" })],
       "504105": [page(2, FORMAT_CLOSING_TITLE, { scene_layout: "full_bleed_image", avatar_style: "circular" })],
@@ -934,7 +970,7 @@ describe("applying a video format before QA and the review", () => {
   });
 
   it("gives a page without its picture the picture again", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     mocks.extraScenes = {
       "504101": [page(1, FORMAT_OPENING_TITLE)],
       "504105": [page(2, FORMAT_CLOSING_TITLE, { scene_image_url: null })],
@@ -953,10 +989,12 @@ describe("applying a video format before QA and the review", () => {
   it("puts the opening page in the first lecture of a course with no Introduction", async () => {
     // Like draft 14949: lectures and conversations only.
     mocks.activityTypes = { "504101": "lecture" };
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
 
     await expect(applyKyronVideoFormat(14826, setup)).resolves.toEqual({
       theme: "ok",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "added", activityName: "Introduction", fallback: true },
       closing: { status: "added", activityName: "Linearity in PDEs", fallback: true },
     });
@@ -964,7 +1002,7 @@ describe("applying a video format before QA and the review", () => {
   });
 
   it("never adds a page twice when it is already in another activity", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     // The opening page sits in the lecture, not the Introduction it would go in now.
     mocks.extraScenes = { "504105": [page(1, FORMAT_OPENING_TITLE), page(2, FORMAT_CLOSING_TITLE)] };
 
@@ -977,7 +1015,7 @@ describe("applying a video format before QA and the review", () => {
 
   it("puts both pages in a course's only lecture video", async () => {
     mocks.activityTypes = { "504105": "reflection_conversation" };
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
 
     await expect(applyKyronVideoFormat(14826, setup)).resolves.toMatchObject({
       opening: { status: "added", activityName: "Introduction" },
@@ -993,10 +1031,12 @@ describe("applying a video format before QA and the review", () => {
 
   it("says when a course has no lecture video to hold the pages", async () => {
     mocks.activityTypes = { "504101": "reflection_conversation", "504105": "clarifying_conversation" };
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
 
     await expect(applyKyronVideoFormat(14826, setup)).resolves.toEqual({
       theme: "ok",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "no_place", activityName: null, fallback: false },
       closing: { status: "no_place", activityName: null, fallback: false },
     });
@@ -1004,7 +1044,7 @@ describe("applying a video format before QA and the review", () => {
   });
 
   it("after a render, repairs and adds pages but never changes the theme", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     mocks.extraScenes = { "504105": [page(2, FORMAT_CLOSING_TITLE, { scene_layout: "full_bleed_image" })] };
 
     await expect(applyKyronVideoFormat(14826, setup, { mayChangeTheme: false })).resolves.toMatchObject({
@@ -1019,6 +1059,8 @@ describe("applying a video format before QA and the review", () => {
     mocks.lessonPatch = {};
     await expect(applyKyronVideoFormat(14826, setup, { mayChangeTheme: false })).resolves.toEqual({
       theme: "not_applied",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "missing", activityName: null, fallback: false },
       closing: { status: "missing", activityName: null, fallback: false },
     });
@@ -1026,7 +1068,7 @@ describe("applying a video format before QA and the review", () => {
   });
 
   it("at render time only repairs: a missing page is reported, not added", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     mocks.extraScenes = { "504105": [page(2, FORMAT_CLOSING_TITLE, { scene_layout: "full_bleed_image" })] };
 
     await expect(applyKyronVideoFormat(14826, setup, { mayChangeTheme: false, mayAddPages: false })).resolves.toMatchObject({
@@ -1037,8 +1079,111 @@ describe("applying a video format before QA and the review", () => {
     expect(byName("update_lesson_activity").map((write) => write.args.id)).toEqual([504105]);
   });
 
+  it("repairs the settings of a course themed before: doodle texture off, the template's logo in place of the organization's", async () => {
+    // Like draft 14951 on Dec 7, 2026: the theme and its background are in
+    // place, Kyron's doodle texture is on and the organization's logo is used.
+    mocks.lessonPatch = { ...TEMPLATE_READY, should_scenes_show_bg_texture: true, logo_image_overridden: false };
+    mocks.extraScenes = { "504101": [page(1, FORMAT_OPENING_TITLE)], "504105": [page(2, FORMAT_CLOSING_TITLE)] };
+
+    await expect(applyKyronVideoFormat(14826, setup)).resolves.toEqual({
+      theme: "ok",
+      settings: ["texture", "logo"],
+      scenesMoved: 0,
+      opening: { status: "ok", activityName: "Introduction", fallback: false },
+      closing: { status: "ok", activityName: "Linearity in PDEs", fallback: true },
+    });
+    // The background stays: only the logo is sent.
+    expect(byName("create_direct_upload").map((write) => write.args.filename)).toEqual(["video-logo.png"]);
+    expect(byName("update_lesson").map((write) => write.args)).toEqual([
+      {
+        id: 23930,
+        should_scenes_show_bg_texture: false,
+        should_scenes_show_logo: false,
+        logo_image_signed_id: "signed-1",
+        lesson_lock_version: 7,
+      },
+    ]);
+    expect(byName("update_lesson_activity")).toEqual([]);
+  });
+
+  it("sends only the setting still missing, and nothing after a render", async () => {
+    mocks.lessonPatch = { ...TEMPLATE_READY, should_scenes_show_bg_texture: true };
+    mocks.extraScenes = { "504101": [page(1, FORMAT_OPENING_TITLE)], "504105": [page(2, FORMAT_CLOSING_TITLE)] };
+
+    await expect(applyKyronVideoFormat(14826, setup)).resolves.toMatchObject({ theme: "ok", settings: ["texture"] });
+    expect(byName("create_direct_upload")).toEqual([]);
+    expect(byName("update_lesson").map((write) => write.args)).toEqual([
+      { id: 23930, should_scenes_show_bg_texture: false, lesson_lock_version: 7 },
+    ]);
+
+    // Once videos were rendered, a new background would re-render them all.
+    mocks.writes.length = 0;
+    await expect(applyKyronVideoFormat(14826, setup, { mayChangeTheme: false })).resolves.toMatchObject({
+      theme: "ok",
+      settings: [],
+    });
+    expect(byName("update_lesson")).toEqual([]);
+  });
+
+  it("moves content scenes off Full Image, where their picture hid the template, and leaves the template's pages", async () => {
+    mocks.lessonPatch = TEMPLATE_READY;
+    mocks.extraScenes = {
+      "504101": [page(1, FORMAT_OPENING_TITLE)],
+      "504105": [
+        page(2, FORMAT_CLOSING_TITLE),
+        page(5, "Equilibrium Reference", { avatar_style: "circular" }),
+        page(6, "Restoring Force", { avatar_style: "invisible" }),
+      ],
+    };
+
+    await expect(applyKyronVideoFormat(14826, setup)).resolves.toMatchObject({ settings: [], scenesMoved: 2 });
+    expect(byName("update_lesson_activity").map((write) => [write.args.id, write.args.lesson_lock_version, scenesOf(write)])).toEqual([
+      [
+        504105,
+        7,
+        [
+          { id: 5, scene_layout: "image_left", scene_image_fit: "contain" },
+          // A hidden presenter comes back beside the picture.
+          { id: 6, scene_layout: "image_left", scene_image_fit: "contain", avatar_style: "circular" },
+        ],
+      ],
+    ]);
+
+    // Not after a render, and not at render time.
+    for (const options of [{ mayChangeTheme: false }, { mayChangeTheme: false, mayAddPages: false }]) {
+      mocks.writes.length = 0;
+      await expect(applyKyronVideoFormat(14826, setup, options)).resolves.toMatchObject({ scenesMoved: 0 });
+      expect(byName("update_lesson_activity")).toEqual([]);
+    }
+  });
+
+  it("asks Kyron to redraw one scene's picture, and nothing else, only while the scene is there", async () => {
+    await expect(requestScenePictureRedraw(504105, "lecture_video", 610136)).resolves.toBe(true);
+    expect(mocks.writes).toEqual([
+      {
+        name: "update_lesson_activity",
+        args: { id: 504105, lesson_lock_version: 7, lecture_video: { scenes: [{ id: 610136, generate_scene_image: true }] } },
+      },
+    ]);
+
+    // A lock conflict (another write in between) is read again and sent once more.
+    mocks.writes.length = 0;
+    mocks.writeErrorOnce = new KyronMcpError("KYRON_INVALID_RESPONSE", "Kyron update_lesson_activity failed: lock version is stale");
+    await expect(requestScenePictureRedraw(504105, "lecture_video", 610136)).resolves.toBe(true);
+    expect(mocks.writes).toHaveLength(1);
+
+    // Any other refusal is passed on.
+    mocks.writeErrorOnce = new KyronMcpError("KYRON_INVALID_RESPONSE", "Kyron update_lesson_activity failed: not enough credits");
+    await expect(requestScenePictureRedraw(504105, "lecture_video", 610136)).rejects.toThrow("not enough credits");
+
+    mocks.writes.length = 0;
+    await expect(requestScenePictureRedraw(504105, "lecture_video", 999)).resolves.toBe(false);
+    await expect(requestScenePictureRedraw(504105, "lecture", 610136)).resolves.toBe(false);
+    expect(mocks.writes).toEqual([]);
+  });
+
   it("lets a write Kyron refuses fail the step, so nothing is added twice", async () => {
-    mocks.lessonPatch = { slide_template: "custom_background" };
+    mocks.lessonPatch = TEMPLATE_READY;
     mocks.extraScenes = { "504101": [page(1, FORMAT_OPENING_TITLE, { scene_layout: "full_bleed_image" })] };
     mocks.writeError = new KyronMcpError("KYRON_INVALID_RESPONSE", "Kyron update_lesson_activity failed: lock version is stale");
 

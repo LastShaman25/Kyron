@@ -9,9 +9,11 @@ import { getRubricApproval, saveRubricApproval } from "./repository";
 // check, so QA reviews scenes before any render (Nov 2026); v4 adds the
 // teaching-content check, after QA's own fixes replaced real narration with
 // lines that only named the subject, and tightens the scene setup check for
-// picture and text slides (Dec 2026). The curriculum owner approves each
-// version in the app; known defects will refine it.
-export const RUBRIC_VERSION = "v4";
+// picture and text slides (Dec 2026); v5 adds the scene picture check, after
+// Kyron drew its color palette, hex codes included, into a scene's picture
+// (Dec 7, 2026). The curriculum owner approves each version in the app; known
+// defects will refine it.
+export const RUBRIC_VERSION = "v5";
 
 const CRITERIA: QaRubricCriterion[] = [
   {
@@ -123,6 +125,18 @@ const CRITERIA: QaRubricCriterion[] = [
     requirement:
       "Narration, on-screen text and question text teach the lesson's topic in the course's own words: no lines that only say what the course or its subject is, no talk to learners about the reference, the source or the prompt, and no scene that repeats another.",
     releaseBlocker: "Learners would hear filler instead of teaching.",
+    required: true,
+  },
+  {
+    target: "lesson",
+    id: "structure.scene-pictures",
+    addedIn: "v5",
+    title: "Scene pictures have no stray text",
+    dimension: "structure",
+    evaluator: "pictures",
+    requirement:
+      "No scene picture shows text that does not belong in the lesson: color codes or palettes, style or prompt instructions, file names, watermarks, interface elements or garbled words. Labels, titles and equations that explain the picture are fine. QA has Kyron redraw a picture that shows such text once, then leaves it to a person.",
+    releaseBlocker: "Learners would see color codes, prompt text or garbled words in the video.",
     required: true,
   },
   {

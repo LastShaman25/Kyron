@@ -6,6 +6,7 @@ import {
 } from "@/server/drafts/workspaces/repository";
 import { getKyronLessonCollection } from "@/server/kyron/client";
 import { mapCourseReview } from "@/server/kyron-content/course-review";
+import { readScenePicture } from "@/server/kyron-content/scene-picture";
 import { type KyronAccess, kyronAccess } from "@/server/kyron-mcp/service";
 import { repairFormatPagesForRender } from "@/server/video-formats/setup";
 import type { DraftWorkspace, QaContentSourceKind, QaKyronBlock, QaLesson } from "@/types/api";
@@ -25,6 +26,7 @@ import {
   readKyronLessonRecords,
   readKyronRenderStatus,
   requestKyronRender,
+  requestScenePictureRedraw,
   writeKyronField,
   type KyronRenderMemory,
 } from "./kyron-lesson";
@@ -88,6 +90,11 @@ export type LessonContentSource = {
   // Sources that render their own video can return its spoken text directly
   // (for Kyron, the captions) instead of a file to transcribe.
   readRenderedNarration?(lesson: QaLesson): Promise<string>;
+  // Kyron: one scene's picture for QA's picture check (null when the scene
+  // has none), and a redraw of it (false when the scene is gone). A redraw
+  // is refused when the source may not be written.
+  readScenePicture?(activityId: string, sceneId: string): Promise<{ bytes: Uint8Array; contentType: string } | null>;
+  redrawScenePicture?(activityId: string, part: string, sceneId: string): Promise<boolean>;
 };
 
 export class ContentSourceUnavailableError extends Error {
@@ -280,6 +287,18 @@ function kyronSource({
       return renderBlockers(review, { qaMayRepair: writeBlockedBy === null });
     },
     readVideoBaseline: async (lesson) => ({ staleFailures: (await readKyronFailedVideos(requireDraftId(lesson))).map(String) }),
+    readScenePicture: (activityId, sceneId) => readScenePicture(Number(activityId), sceneId, "qa.read"),
+    async redrawScenePicture(activityId, part, sceneId) {
+      const connection = kyronConnectionProblem(writeBlockedBy);
+
+      if (writeBlockedBy) {
+        throw new ContentSourceUnavailableError(
+          `Redrawing a picture is not allowed: ${connection ?? `writing to this Kyron draft is turned off on this site (${writeBlockedBy}).`}`,
+        );
+      }
+
+      return requestScenePictureRedraw(Number(activityId), part, Number(sceneId));
+    },
     async getVideoStatus(lesson, _jobId, pollState, options) {
       const draftId = requireDraftId(lesson);
       const result = await readKyronRenderStatus(draftId, toRenderMemory(pollState), options);

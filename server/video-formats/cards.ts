@@ -5,7 +5,7 @@ import path from "node:path";
 
 import type { VideoFormat } from "@/types/api";
 
-import { type TextBox, VIDEO_FORMAT_SPECS, type VideoFormatPage } from "./formats";
+import { type TextBox, VIDEO_FORMAT_SPECS, type VideoFormatAsset } from "./formats";
 
 const WIDTH = 1920;
 const HEIGHT = 1080;
@@ -21,8 +21,8 @@ function assetPath(...parts: string[]): string {
   return path.join(/*turbopackIgnore: true*/ process.cwd(), "assets", "video-formats", ...parts);
 }
 
-// A format's page as exported from its PowerPoint template.
-export async function readFormatPage(format: VideoFormat, page: VideoFormatPage): Promise<Buffer> {
+// A format's page as exported from its PowerPoint template, or its logo.
+export async function readFormatPage(format: VideoFormat, page: VideoFormatAsset): Promise<Buffer> {
   return readFile(assetPath(format, `${page}.png`));
 }
 

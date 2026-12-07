@@ -81,6 +81,84 @@ export function layoutChoices(layouts: readonly ThemeLayout[]): string {
 // Activities that show a lecture video, where the pages can go.
 export const LECTURE_STYLE_TYPES: ReadonlySet<string> = new Set(["introduction", "lecture", "conclusion"]);
 
+// The lesson settings that put the CPE/Stevens template behind every scene:
+// - theme: Kyron's custom-background theme;
+// - background: the template's page (it carries the template's logo) as the
+//   background picture, when Kyron has none;
+// - texture: Kyron's generated doodle texture off, so its own title cards
+//   ("doodle scenes") sit on the template too;
+// - logo: the template's logo as the lesson's own logo, instead of the
+//   organization's. Kyron's logo setting stays off (the page carries the
+//   logo, and Kyron has no per-scene switch to spare the template's opening
+//   and closing pages, which carry it too), but Kyron still draws the lesson's
+//   logo in the corner of its own title cards: that corner shows the
+//   template's logo now, not the organization's large picture.
+export type TemplateSetting = "theme" | "background" | "texture" | "logo";
+
+// The settings a lesson (Kyron's get_lesson) still needs, in that order. A
+// person's own choices after that (a logo of their own, the logo switched on)
+// are left alone.
+export function templateSettingNeeds(lesson: Record<string, unknown> | null): TemplateSetting[] {
+  const theme = lesson?.slide_template !== "custom_background";
+  const hasBackground =
+    typeof lesson?.custom_video_background_image_url === "string" && lesson.custom_video_background_image_url.trim() !== "";
+  const needs: TemplateSetting[] = [];
+
+  if (theme) {
+    needs.push("theme");
+  }
+
+  if (theme || !hasBackground) {
+    needs.push("background");
+  }
+
+  if (lesson?.should_scenes_show_bg_texture !== false) {
+    needs.push("texture");
+  }
+
+  if (lesson?.logo_image_overridden !== true) {
+    needs.push("logo");
+  }
+
+  return needs;
+}
+
+// What setting them did, in words for the run's record. The theme, and the
+// background that comes with it, are told on their own ("background page
+// added behind every scene").
+export function describeTemplateSettings(settings: readonly TemplateSetting[], themeApplied: boolean): string[] {
+  return settings.flatMap((setting) => {
+    switch (setting) {
+      case "theme":
+        return [];
+      case "background":
+        return themeApplied ? [] : ["background page sent to Kyron again"];
+      case "texture":
+        return ["Kyron's doodle background texture turned off"];
+      case "logo":
+        return ["template logo set as the lesson's logo, in place of the organization's"];
+    }
+  });
+}
+
+// A content scene in Kyron's "Full Image" layout: its picture fills the whole
+// frame and hides the template, so it moves to "Image Left" (the picture
+// beside the presenter, on the template's page). The template's own pages
+// stay full-frame.
+export function coversTemplate(scene: { title: string | null; layout: string | null }): boolean {
+  return scene.layout === FORMAT_PAGE_SETUP.scene_layout && !isFormatScene(scene.title);
+}
+
+// The setup a scene that covered the template moves to. A hidden presenter
+// comes back, as on the course's other "Image Left" scenes.
+export function besideTemplateSetup(scene: { avatarStyle: string | null }): Record<string, string> {
+  return {
+    scene_layout: "image_left",
+    scene_image_fit: "contain",
+    ...(scene.avatarStyle === null || scene.avatarStyle === "invisible" ? { avatar_style: "circular" } : {}),
+  };
+}
+
 type Placeable = { type?: string | null };
 
 function isLectureStyle(activity: Placeable): boolean {

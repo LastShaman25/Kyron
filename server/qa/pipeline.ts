@@ -57,6 +57,7 @@ import {
   getLesson,
   getSnapshot,
   listRunIdsWithPendingWork,
+  listRuns,
   readMediaFile,
   releaseRun,
   saveMediaFile,
@@ -73,6 +74,16 @@ import {
   type RevisionResult,
 } from "./revision-agent";
 import { getRubricPack } from "./rubrics";
+import {
+  advancePictureChecks,
+  describePictureChecks,
+  endPictureChecks,
+  inspectPicture,
+  onlyRedrawsLeft,
+  pictureEvaluation,
+  picturesSettled,
+  picturesToCheck,
+} from "./scene-pictures";
 import { VERIFIER_NAME, verifyChanges } from "./verifier";
 import {
   addUsage,
@@ -80,6 +91,7 @@ import {
   computeOutcome,
   createRunRecord,
   isBlocking,
+  courseWasRendered,
   isKyronLessonRun,
   isUnresolvedBlocking,
   mergeEvaluation,
@@ -301,7 +313,60 @@ async function executeStep(run: StoredQaRun, step: QaStep): Promise<StepResult> 
       return mediaCheckStep(run);
     case "finalize":
       return finalizeStep(run);
+    case "pictures":
+      return picturesStep(run, step.attempt, source);
   }
+}
+
+// One round of the scene picture check (scene-pictures.ts): a few pictures
+// looked at, and the ones Kyron is redrawing looked for. While only redraws
+// are left it comes back after the usual wait for Kyron (as a render check
+// does), and it records its results once every picture is settled.
+async function picturesStep(run: StoredQaRun, attempt: number, source: LessonContentSource): Promise<StepResult> {
+  const read = source.readScenePicture;
+  const redraw = source.redrawScenePicture;
+
+  if (!read || !redraw) {
+    return { next: [], update: (current) => current };
+  }
+
+  const snapshot = await requireSnapshot(run.snapshotId);
+  const rendered = run.workspaceId
+    ? courseWasRendered(await listRuns({ workspaceId: run.workspaceId, target: "lesson" }))
+    : false;
+  const step = await advancePictureChecks(run.pictureChecks ?? picturesToCheck(snapshot.review), {
+    read: (check) => read(check.activityId, check.sceneId),
+    redrawRefusal: !source.writable
+      ? "QA may not change this course, so the picture was not redrawn."
+      : rendered
+        ? "The course's videos were already rendered, so QA did not have Kyron redraw it."
+        : null,
+    redraw: (check) => redraw(check.activityId, check.part, check.sceneId),
+    inspect: inspectPicture,
+    stopsRun: (error) => configurationProblem(error) !== null,
+  });
+  const settled = picturesSettled(step.checks);
+
+  return {
+    next: settled ? [] : [{ kind: "pictures", attempt: attempt + 1 }],
+    waitMs: onlyRedrawsLeft(step.checks) ? videoPollIntervalMs() : undefined,
+    update: (current) => {
+      const noted = step.notes.reduce(
+        (record, note) => appendEvent(record, "info", note),
+        addUsage({ ...current, pictureChecks: step.checks }, step.usage),
+      );
+
+      if (!settled) {
+        return noted;
+      }
+
+      return appendEvent(
+        mergeEvaluation(noted, { evaluator: "pictures", output: pictureEvaluation(step.checks), scope: null, snapshotId: snapshot.id }),
+        step.checks.some((check) => check.status === "flagged") ? "warn" : "info",
+        describePictureChecks(step.checks),
+      );
+    },
+  };
 }
 
 async function snapshotStep(
@@ -331,9 +396,14 @@ async function snapshotStep(
     source.kind === "workspace_setup"
       ? `Read the course setup with ${snapshot.references.length} source reference(s).`
       : "Read the lesson from Kyron.";
+  const checks = checkSteps(evaluatorOrderFor(run.target), null);
+  // A Kyron course's scene pictures are checked after its text, before QA
+  // decides what to fix.
+  const pictures: QaStep[] =
+    isKyronLessonRun(run) && source.readScenePicture ? [{ kind: "pictures", attempt: 1 }] : [];
 
   return {
-    next: checkSteps(evaluatorOrderFor(run.target), null),
+    next: [...checks.slice(0, -1), ...pictures, ...checks.slice(-1)],
     update: (current) =>
       appendEvent({ ...current, snapshotId: snapshot.id }, "info", `${description}${versionNote(version)}`),
   };
@@ -1255,6 +1325,24 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
             `${describeStep(step)} could not run: ${message}`,
           ),
       };
+    // Like a check: the pictures still open are not checked, the results so
+    // far are kept, and QA goes on (the criterion stays not tested).
+    case "pictures":
+      return {
+        next: [],
+        update: (current) => {
+          const ended = endPictureChecks(current.pictureChecks ?? [], message);
+
+          return appendEvent(
+            mergeEvaluation(
+              { ...current, pictureChecks: ended.checksNow },
+              { evaluator: "pictures", output: ended, scope: null, snapshotId: current.snapshotId ?? "" },
+            ),
+            "error",
+            `${describeStep(step)} could not finish: ${message}`,
+          );
+        },
+      };
     case "revise":
       return {
         next: [],
@@ -1924,7 +2012,8 @@ function usesModel(step: QaStep): boolean {
     (step.kind === "check" && step.evaluator !== "structural") ||
     step.kind === "revise" ||
     step.kind === "verify" ||
-    step.kind === "media_check"
+    step.kind === "media_check" ||
+    step.kind === "pictures"
   );
 }
 
@@ -1950,6 +2039,8 @@ function describeStep(step: QaStep): string {
       return "Checking video narration";
     case "finalize":
       return "Finishing the run";
+    case "pictures":
+      return "Checking the scene pictures";
   }
 }
 

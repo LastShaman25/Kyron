@@ -22,6 +22,7 @@ const STEP_KINDS: QaStepKind[] = [
   "video_poll",
   "media_check",
   "finalize",
+  "pictures",
 ];
 
 const kyronLesson = { source: "kyron_mcp", target: "lesson" } as const;

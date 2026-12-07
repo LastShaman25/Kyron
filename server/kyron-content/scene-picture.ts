@@ -1,7 +1,7 @@
 import "server-only";
 
 import { KyronMcpError } from "@/server/kyron-mcp/errors";
-import { withKyronReader } from "@/server/kyron-mcp/service";
+import { type ReadPurpose, withKyronReader } from "@/server/kyron-mcp/service";
 import { asRecord, readString } from "@/server/qa/evaluators/parsing";
 
 import { readId, sceneRecords } from "./records";
@@ -36,8 +36,19 @@ class RefusedLinkError extends KyronMcpError {}
 // scenes' signed picture links, which are used here to download the picture:
 // they are never stored, logged, returned or put in an error message, and
 // kept only in memory for a minute. Null when that activity has no such
-// scene, or the scene has no picture.
-export async function readScenePicture(activityId: number, sceneId: string): Promise<ReviewPicture | null> {
+// scene, or the scene has no picture. QA's picture check reads them too
+// (purpose "qa.read"), with fresh links: a redrawn picture has a new one.
+export async function readScenePicture(
+  activityId: number,
+  sceneId: string,
+  purpose: ReadPurpose = "review.view",
+): Promise<ReviewPicture | null> {
+  if (purpose === "qa.read") {
+    const link = (await readSceneLinks(activityId, sceneId, purpose)).get(sceneId) ?? null;
+
+    return link ? downloadPicture(link) : null;
+  }
+
   const kept = sceneLinks.links(activityId, () => readSceneLinks(activityId, sceneId));
   const link = (await kept.links).get(sceneId) ?? null;
 
@@ -66,7 +77,11 @@ export async function readScenePicture(activityId: number, sceneId: string): Pro
 
 // Every scene's picture link in the activity, by scene id. The read is logged
 // with the ids only.
-async function readSceneLinks(activityId: number, sceneId: string): Promise<SceneLinks> {
+async function readSceneLinks(
+  activityId: number,
+  sceneId: string,
+  purpose: ReadPurpose = "review.view",
+): Promise<SceneLinks> {
   return withKyronReader(async (read) => {
     const activity = asRecord(await read("get_lesson_activity", { id: activityId }, { activityId, sceneId }));
 
@@ -85,7 +100,7 @@ async function readSceneLinks(activityId: number, sceneId: string): Promise<Scen
     }
 
     return links;
-  }, "review.view");
+  }, purpose);
 }
 
 // https only, a picture type only, and at most MAX_PICTURE_BYTES (by the

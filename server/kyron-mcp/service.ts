@@ -36,7 +36,7 @@ import {
   revokeToken,
   tokenNeedsRefresh,
 } from "./oauth";
-import { containsGenerateFlag, QA_RENDER_TOOL, QA_WRITE_TOOLS } from "./qa-tools";
+import { containsGenerateFlag, isScenePictureRedraw, QA_RENDER_TOOL, QA_WRITE_TOOLS } from "./qa-tools";
 import {
   deleteKyronConnection,
   readKyronConnection,
@@ -337,7 +337,9 @@ async function withKyronSession<T>(
           );
         }
 
-        if (purpose === "qa.write" && containsGenerateFlag(args)) {
+        // Videos render only through the approved render. The one exception
+        // redraws a single scene's picture (QA's picture check).
+        if (purpose === "qa.write" && containsGenerateFlag(args) && !isScenePictureRedraw(name, args)) {
           throw new KyronMcpError(
             "KYRON_MCP_TOOL_NOT_ALLOWED",
             `"${name}" was called with a render flag; videos render only through the approved render.`,

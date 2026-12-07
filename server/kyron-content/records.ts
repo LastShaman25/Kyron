@@ -56,6 +56,21 @@ export function presentation(
     ["Primary color", readString(lesson, "primary_color")],
     ["Slide text color", readString(lesson, "slide_text_color")],
     ["Logo on scenes", yesNo(lesson.should_scenes_show_logo)],
+    // Kyron's own values, so the page shows what Kyron will draw: whether it
+    // has a background picture (never its link), its doodle texture, and whose logo.
+    [
+      "Background picture",
+      lesson.slide_template === "custom_background"
+        ? readString(lesson, "custom_video_background_image_url")
+          ? "Set"
+          : "Not set"
+        : null,
+    ],
+    ["Doodle background texture", yesNo(lesson.should_scenes_show_bg_texture)],
+    [
+      "Logo",
+      lesson.logo_image_overridden === true ? "The lesson's own" : lesson.logo_image_overridden === false ? "The organization's" : null,
+    ],
     ["Subtitle languages", readStrings(lesson, "subtitle_languages").join(", ") || null],
     ["Language", readString(lesson, "locale")],
     ["Grading", label(readString(lesson, "grading_scheme"))],

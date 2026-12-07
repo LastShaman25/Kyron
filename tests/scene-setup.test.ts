@@ -249,7 +249,7 @@ describe("QA's scene setup check", () => {
         rubricVersion,
       }) as unknown as StoredQaRun;
 
-    expect(rubric.version).toBe("v4");
+    expect(rubric.version).toBe("v5");
     expect(computeOutcome(runWithout("v2", "structure.scene-setup", "structure.teaching-content"), rubric).stage).not.toBe(
       "incomplete",
     );

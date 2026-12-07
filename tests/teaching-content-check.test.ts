@@ -299,7 +299,7 @@ describe("QA's teaching-content check", () => {
 
 describe("the teaching-content rule in the rubric", () => {
   it("is a required v4 structural criterion, so runs under v3 are not held to it", async () => {
-    expect(RUBRIC_VERSION).toBe("v4");
+    expect(RUBRIC_VERSION).toBe("v5");
     expect(criterionById("structure.teaching-content")).toMatchObject({
       target: "lesson",
       addedIn: "v4",
@@ -321,5 +321,36 @@ describe("the teaching-content rule in the rubric", () => {
       stage: "incomplete",
       message: expect.stringContaining("Scenes teach the topic"),
     });
+  });
+});
+
+describe("the scene picture rule in the rubric", () => {
+  it("is a required v5 criterion that only a generated Kyron course is held to", async () => {
+    expect(criterionById("structure.scene-pictures")).toMatchObject({
+      target: "lesson",
+      addedIn: "v5",
+      title: "Scene pictures have no stray text",
+      evaluator: "pictures",
+      required: true,
+    });
+
+    const pack = await getRubricPack("cpe");
+    const checks = pack.criteria
+      .filter((criterion) => criterion.target === "lesson" && criterion.required && !["human", "media", "pictures"].includes(criterion.evaluator))
+      .map((criterion) => ({ criterionId: criterion.id, status: "pass" }));
+    const base = { target: "lesson", checks, findings: [], humanChecks: [], media: null, rubricVersion: "v5" };
+
+    const kyron = { ...base, source: "kyron_mcp", pictureChecks: [] };
+
+    // A pasted lesson has no Kyron pictures to read.
+    expect(computeOutcome({ ...base, source: "manual" } as unknown as StoredQaRun, pack).stage).not.toBe("incomplete");
+    // A Kyron course whose picture check ran is held to it.
+    expect(computeOutcome(kyron as unknown as StoredQaRun, pack)).toMatchObject({
+      stage: "incomplete",
+      message: expect.stringContaining("Scene pictures have no stray text"),
+    });
+    // Not a run from before the rule, nor one whose source could not read pictures.
+    expect(computeOutcome({ ...kyron, rubricVersion: "v4" } as unknown as StoredQaRun, pack).stage).not.toBe("incomplete");
+    expect(computeOutcome({ ...base, source: "kyron_mcp" } as unknown as StoredQaRun, pack).stage).not.toBe("incomplete");
   });
 });

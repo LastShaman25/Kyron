@@ -217,10 +217,18 @@ export function hashPacket(packet: LessonPacket): string {
 // state are not in the review at all). A different fingerprint means the
 // content or scenes changed. Keys are sorted, so the same review always gives
 // the same fingerprint, however it was stored.
+const TEMPLATE_SETTING_LABELS: ReadonlySet<string> = new Set(["Background picture", "Doodle background texture", "Logo"]);
+
 export function reviewFingerprint(review: KyronCourseReview): string {
   // The theme's layouts are read with the course but are no part of it: a
   // review kept before they were read must keep its fingerprint.
-  const course: Partial<KyronCourseReview> & Pick<KyronCourseReview, "activities"> = { ...review };
+  const course: Partial<KyronCourseReview> & Pick<KyronCourseReview, "activities"> = {
+    ...review,
+    // Kyron's template settings, shown since Dec 7, 2026, are QA's own setup
+    // (made before it reads the course), not the course the person approves:
+    // a course approved before they were shown keeps its fingerprint.
+    presentation: review.presentation.filter((item) => !TEMPLATE_SETTING_LABELS.has(item.label)),
+  };
 
   delete course.themeLayouts;
 

@@ -71,6 +71,19 @@ vi.mock("@/server/production/service", () => ({
   ensureProductionJob: async () => undefined,
 }));
 vi.mock("@/server/qa/defects", () => ({ recordDefect: vi.fn() }));
+// The picture check's model: a picture shows stray text when its bytes say "palette".
+vi.mock("@/server/qa/scene-pictures", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/qa/scene-pictures")>()),
+  inspectPicture: async (picture: { bytes: Uint8Array }) => {
+    const stray = new TextDecoder().decode(picture.bytes).includes("palette");
+
+    return {
+      stray,
+      description: stray ? "A color palette with hex codes along the right edge." : "",
+      usage: { purpose: "qa.pictures", inputTokens: 500, outputTokens: 60, reasoningTokens: 0 },
+    };
+  },
+}));
 vi.mock("@/server/qa/verifier", () => ({
   VERIFIER_NAME: "QA verifier",
   verifyChanges: async ({ changes }: { changes: unknown[] }) => {
@@ -3139,6 +3152,142 @@ describe("starting checks again once Kyron is connected", () => {
     }));
     expect(await restart()).toEqual({ started: 1, left: 0 });
     expect((await repository.getRun(stopped.id))!.restartClaimedAt).toBeTruthy();
+  });
+});
+
+describe("checking a Kyron course's scene pictures", () => {
+  // The course's review with the template's opening page and two pictures.
+  function pictureReview(): KyronCourseReview {
+    const review = courseReview();
+    const [opening] = review.activities[0].scenes;
+
+    review.activities[0].scenes = [
+      opening,
+      { ...opening, id: "2", title: "Equilibrium Reference", formatPage: null, layout: "image_left" },
+      { ...opening, id: "3", title: "Simple Harmonic Motion", formatPage: null, layout: "image_left" },
+    ];
+
+    return review;
+  }
+
+  // Kyron's pictures by scene; a redraw takes the next one queued for it.
+  function withPictures(pictures: Record<string, string>, redrawn: Record<string, string[]> = {}, writable = true) {
+    const redraws: string[] = [];
+    const source = mocks.kyronSource as LessonContentSource;
+
+    Object.assign(source, {
+      writable,
+      writeBlockedBy: writable ? null : "kyron_access",
+      readScenePicture: async (_activityId: string, sceneId: string) =>
+        sceneId in pictures ? { bytes: new TextEncoder().encode(pictures[sceneId]), contentType: "image/png" } : null,
+      redrawScenePicture: async (_activityId: string, part: string, sceneId: string) => {
+        redraws.push(`${part}:${sceneId}`);
+        pictures[sceneId] = redrawn[sceneId]?.shift() ?? pictures[sceneId];
+
+        return true;
+      },
+    });
+
+    return redraws;
+  }
+
+  async function kyronCheck() {
+    return startQaRun({ createdBy: "Course launcher", lesson: await saveLesson("ws-1"), snapshot: null, source: "kyron_mcp", target: "lesson" });
+  }
+
+  it("checks every picture but the template's pages, has Kyron redraw one with stray text, and goes on once it is clean", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: pictureReview() });
+
+    const redraws = withPictures({ "1": "template page, palette", "2": "diagram", "3": "diagram + palette" }, { "3": ["diagram, redrawn"] });
+    const finished = await runToCompletion((await kyronCheck()).id);
+
+    // The template's opening page is QA's own drawing: never sent to the check.
+    expect(redraws).toEqual(["lecture_video:3"]);
+    expect(finished.pictureChecks?.map((check) => [check.sceneId, check.status, check.redraws])).toEqual([
+      ["2", "clean", 0],
+      ["3", "clean", 1],
+    ]);
+    expect(finished.checks.filter((check) => check.criterionId === "structure.scene-pictures")).toEqual([
+      expect.objectContaining({ evaluator: "pictures", activityId: "intro", status: "pass" }),
+    ]);
+    expect(finished.findings.filter((finding) => finding.evaluator === "pictures")).toEqual([]);
+    expect(finished.events.map((event) => event.message)).toEqual(
+      expect.arrayContaining([
+        'Asked Kyron to redraw the picture of "Simple Harmonic Motion": A color palette with hex codes along the right edge.',
+        "Scene pictures: 2 checked, 2 clean (1 after a redraw), 0 left to a person, 0 not checked.",
+      ]),
+    );
+    expect(finished.usageByPurpose["qa.pictures"]).toMatchObject({ calls: 3 });
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("leaves a picture still showing stray text after one redraw to a person, and still asks for the approval", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: pictureReview() });
+
+    const redraws = withPictures({ "2": "diagram", "3": "palette" }, { "3": ["palette again"] });
+    const finished = await runToCompletion((await kyronCheck()).id);
+
+    expect(redraws).toEqual(["lecture_video:3"]);
+    expect(finished.findings.filter((finding) => finding.evaluator === "pictures")).toEqual([
+      expect.objectContaining({
+        criterionId: "structure.scene-pictures",
+        status: "escalated",
+        fieldPath: "scenes.3.picture",
+        severity: "major",
+      }),
+    ]);
+    // No text fix is tried for a picture.
+    expect(finished.usageByPurpose["qa.revision"]).toBeUndefined();
+    expect(finished.stage).toBe("awaiting_approval");
+  });
+
+  it("never redraws a picture of a course QA may not change", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: pictureReview() });
+
+    const redraws = withPictures({ "2": "diagram", "3": "palette" }, {}, false);
+    const finished = await runToCompletion((await kyronCheck()).id);
+
+    expect(redraws).toEqual([]);
+    expect(finished.pictureChecks?.find((check) => check.sceneId === "3")).toMatchObject({ status: "flagged", redraws: 0 });
+  });
+
+  it("leaves a picture of a course whose videos were rendered to a person", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: pictureReview() });
+
+    const redraws = withPictures({ "2": "diagram", "3": "palette" });
+    const earlier = await kyronCheck();
+
+    // An earlier check of this course requested a render.
+    await repository.updateRun(earlier.id, (run) => ({ ...run, pendingSteps: [], stage: "passed", videoRequests: 1 }));
+
+    const finished = await runToCompletion((await kyronCheck()).id);
+
+    expect(redraws).toEqual([]);
+    expect(finished.pictureChecks?.find((check) => check.sceneId === "3")).toMatchObject({
+      status: "flagged",
+      problem: expect.stringMatching(/already rendered, so QA did not have Kyron redraw it\.$/),
+    });
+  });
+
+  it("stops for the Kyron sign-in when it is lost during the picture check, so connecting Kyron starts it again", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: pictureReview() });
+    withPictures({ "2": "diagram", "3": "diagram" });
+    (mocks.kyronSource as LessonContentSource).readScenePicture = async () => {
+      throw new KyronNotConnectedError();
+    };
+
+    const finished = await runToCompletion((await kyronCheck()).id);
+
+    expect(finished).toMatchObject({ stage: "blocked", stopCause: "kyron_sign_in", stageMessage: "QA stopped: Kyron is not connected." });
+  });
+
+  it("does not check pictures where the source cannot read them", async () => {
+    fakeKyronSource({ ...fixedPacket(), review: pictureReview() });
+
+    const finished = await runToCompletion((await kyronCheck()).id);
+
+    expect(finished.pictureChecks).toBeUndefined();
+    expect(finished.usageByPurpose["qa.pictures"]).toBeUndefined();
   });
 });
 

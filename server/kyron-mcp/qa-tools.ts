@@ -43,6 +43,48 @@ export function containsGenerateFlag(value: unknown): boolean {
   return false;
 }
 
+// The one generate flag QA sends: redrawing one scene's picture after QA's
+// picture check found stray text in it (Kyron's generate_scene_image). True
+// only for exactly that call: update_lesson_activity with the activity's id,
+// its lock version and one video part holding one scene, whose id and
+// generate_scene_image: true are all it carries. Anything more is refused like
+// any other generate flag.
+export function isScenePictureRedraw(name: string, args: Record<string, unknown>): boolean {
+  if (name !== "update_lesson_activity") {
+    return false;
+  }
+
+  const parts = Object.keys(args).filter((key) => key !== "id" && key !== "lesson_lock_version");
+  const part = parts[0];
+
+  if (
+    parts.length !== 1 ||
+    Object.keys(args).length !== 3 ||
+    !/^[a-z_]+_video$/.test(part) ||
+    typeof args.id !== "number" ||
+    typeof args.lesson_lock_version !== "number"
+  ) {
+    return false;
+  }
+
+  const video = args[part];
+  const scenes = video !== null && typeof video === "object" && !Array.isArray(video) ? (video as Record<string, unknown>).scenes : null;
+
+  if (Object.keys(video ?? {}).length !== 1 || !Array.isArray(scenes) || scenes.length !== 1) {
+    return false;
+  }
+
+  const scene = scenes[0] as Record<string, unknown> | null;
+
+  return (
+    scene !== null &&
+    typeof scene === "object" &&
+    Object.keys(scene).length === 2 &&
+    typeof scene.id === "number" &&
+    scene.generate_scene_image === true
+  );
+}
+
 // Read-only tools that answered "Access forbidden" for this account, even
 // with write permission (checked November 2, 2026).
 const FORBIDDEN_TOOLS: ReadonlySet<string> = new Set(["get_lesson_segment", "get_lesson_segment_transcript"]);

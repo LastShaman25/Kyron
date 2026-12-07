@@ -132,6 +132,16 @@ export function isKyronLessonRun(run: { source: StoredQaRun["source"]; target: Q
   return run.source === "kyron_mcp" && run.target === "lesson";
 }
 
+// Whether a course's videos were rendered: one of its lesson checks requested
+// a render, or was approved with rendering on (an approval made while
+// rendering was off rendered nothing). Kyron's videos then show the course's
+// background and pictures, so QA no longer changes them on its own.
+export function courseWasRendered(lessonRuns: ReadonlyArray<Pick<StoredQaRun, "videoRequests" | "renderApproval">>): boolean {
+  return lessonRuns.some(
+    (run) => (run.videoRequests ?? 0) > 0 || (run.renderApproval?.status === "approved" && !run.renderApproval.renderingOff),
+  );
+}
+
 export function isBlocking(finding: Pick<QaFinding, "severity">): boolean {
   return BLOCKING_SEVERITIES.has(finding.severity);
 }
@@ -151,7 +161,7 @@ export function mergeEvaluation(
     scope,
     snapshotId,
   }: {
-    evaluator: ScriptEvaluatorId | "media";
+    evaluator: ScriptEvaluatorId | "media" | "pictures";
     output: EvaluationOutput;
     scope: string[] | null;
     snapshotId: string;
@@ -349,6 +359,7 @@ export function stageForStep(step: QaStep): QaRunStage {
     case "snapshot":
       return "snapshot";
     case "check":
+    case "pictures":
     case "decide":
       return "checking";
     case "revise":
@@ -383,6 +394,9 @@ function incompleteCriteria(run: StoredQaRun, rubric: QaRubricPack): string[] {
         criterion.required &&
         criterion.evaluator !== "human" &&
         criterion.evaluator !== "media" &&
+        // Only a generated Kyron course has scene pictures QA can read, once
+        // its check ran (a source that cannot read pictures never starts it).
+        (criterion.evaluator !== "pictures" || (isKyronLessonRun(run) && run.pictureChecks !== undefined)) &&
         // A run checked under an earlier rubric is not held to a later rule.
         !addedAfter(criterion, run.rubricVersion),
     )

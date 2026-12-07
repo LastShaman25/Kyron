@@ -42,6 +42,8 @@ import type { QaLesson } from "@/types/api";
 const lesson = { id: "lesson-1", workspaceId: "ws-1", ownerId: "owner-1", kyronLessonId: 14853 } as QaLesson;
 const FRESH: KyronFormatOutcome = {
   theme: "applied",
+  settings: ["background", "texture", "logo"],
+  scenesMoved: 0,
   opening: { status: "added", activityName: "Introduction", fallback: false },
   closing: { status: "added", activityName: "Conclusion", fallback: false },
 };
@@ -61,7 +63,7 @@ describe("applying the draft's video format before QA", () => {
       format: "stevens",
       status: "applied",
       message:
-        'background page added behind every scene; opening page added at the start of "Introduction"; closing page added at the end of "Conclusion"',
+        `background page added behind every scene; Kyron's doodle background texture turned off; template logo set as the lesson's logo, in place of the organization's; opening page added at the start of "Introduction"; closing page added at the end of "Conclusion"`,
     });
     expect(mocks.applied).toHaveLength(1);
     expect(mocks.applied[0]).toMatchObject({
@@ -76,6 +78,8 @@ describe("applying the draft's video format before QA", () => {
     mocks.runs = [{ videoRequests: 0, renderApproval: null }, { videoRequests: 1, renderApproval: { status: "approved" } }];
     mocks.outcome = {
       theme: "ok",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "added", activityName: "Modeling Measurements", fallback: true },
       closing: { status: "repaired", activityName: "Model Symbols Matter", fallback: true },
     };
@@ -90,6 +94,8 @@ describe("applying the draft's video format before QA", () => {
     // A course rendered before it had the template's background keeps its look.
     mocks.outcome = {
       theme: "not_applied",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "missing", activityName: null, fallback: false },
       closing: { status: "missing", activityName: null, fallback: false },
     };
@@ -115,6 +121,8 @@ describe("applying the draft's video format before QA", () => {
 
     mocks.outcome = {
       theme: "ok",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "ok", activityName: "Introduction", fallback: false },
       closing: { status: "ok", activityName: "Conclusion", fallback: false },
     };
@@ -172,12 +180,37 @@ describe("applying the draft's video format before QA", () => {
       message: "The CPE video format is only partly in the course: no opening page.",
     });
   });
+
+  it("says which template settings and scenes it changed", () => {
+    const pagesInPlace = {
+      opening: { status: "ok" as const, activityName: "Introduction", fallback: false },
+      closing: { status: "ok" as const, activityName: "Conclusion", fallback: false },
+    };
+
+    // A new course: the background is part of the theme, so it is not told twice.
+    expect(formatStatus(FRESH)).toEqual([
+      "applied",
+      "background page added behind every scene; Kyron's doodle background texture turned off; template logo set as the lesson's logo, in place of the organization's; opening page added at the start of \"Introduction\"; closing page added at the end of \"Conclusion\"",
+    ]);
+    // A course themed before the logo moved to Kyron's corner.
+    expect(formatStatus({ theme: "ok", settings: ["background", "texture", "logo"], scenesMoved: 14, ...pagesInPlace })).toEqual([
+      "applied",
+      "background page behind every scene; background page sent to Kyron again; Kyron's doodle background texture turned off; template logo set as the lesson's logo, in place of the organization's; 14 full-image scenes moved to Image Left, so the template shows behind them; opening page in \"Introduction\"; closing page in \"Conclusion\"",
+    ]);
+    expect(formatStatus({ theme: "ok", settings: [], scenesMoved: 1, ...pagesInPlace })[1]).toContain(
+      "1 full-image scene moved to Image Left, so the template shows behind it",
+    );
+    // Everything already in place.
+    expect(formatStatus({ theme: "ok", settings: [], scenesMoved: 0, ...pagesInPlace })[0]).toBe("already_applied");
+  });
 });
 
 describe("repairing the template's pages just before a render", () => {
   it("only repairs: never the theme, never a new page", async () => {
     mocks.outcome = {
       theme: "ok",
+      settings: [],
+      scenesMoved: 0,
       opening: { status: "missing", activityName: "Modeling Measurements", fallback: true },
       closing: { status: "repaired", activityName: "Model Symbols Matter", fallback: true },
     };
@@ -206,6 +239,8 @@ describe("repairing the template's pages just before a render", () => {
     expect(
       renderNotes({
         theme: "not_applied",
+        settings: [],
+        scenesMoved: 0,
         opening: { status: "missing", activityName: null, fallback: false },
         closing: { status: "missing", activityName: null, fallback: false },
       }),
@@ -213,6 +248,8 @@ describe("repairing the template's pages just before a render", () => {
     expect(
       renderNotes({
         theme: "ok",
+        settings: [],
+        scenesMoved: 0,
         opening: { status: "ok", activityName: "Introduction", fallback: false },
         closing: { status: "ok", activityName: "Conclusion", fallback: false },
       }),
