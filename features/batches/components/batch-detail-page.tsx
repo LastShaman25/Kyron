@@ -9,7 +9,13 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SetStateAction,
+} from "react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { InlineNotice } from "@/components/ui/inline-notice";
@@ -38,6 +44,11 @@ import type {
   BatchFilter,
   BatchRecord,
 } from "@/features/batches/types";
+import {
+  isPageHidden,
+  shouldRefreshOnReturn,
+} from "@/features/shared/live/page-visible";
+import { useOnPageVisible } from "@/features/shared/live/use-live";
 import type { CourseSetup, KyronDestination } from "@/types/api";
 
 const FILTERS: { label: string; value: BatchFilter }[] = [
@@ -49,9 +60,40 @@ const FILTERS: { label: string; value: BatchFilter }[] = [
   { label: "Errors", value: "error" },
 ];
 const STALE_GENERATION_MS = 10 * 60 * 1_000;
+const REFRESH_MS = 20_000;
+// Rows the server or Kyron moves on by itself: while any shows, the batch
+// refreshes in the background.
+const LIVE_STATUSES = new Set(["setup_generating", "submitting", "generating"]);
 
 export function BatchDetailPage({ batchId }: { batchId: string }) {
-  const [batch, setBatch] = useState<BatchRecord | null>(null);
+  const [batch, setBatchState] = useState<BatchRecord | null>(null);
+  // Bumped by every change except a background refresh, so a refresh that
+  // answers after a newer change is dropped instead of undoing it.
+  const batchChanges = useRef(0);
+  const setBatch = useCallback((next: SetStateAction<BatchRecord | null>) => {
+    batchChanges.current += 1;
+    setBatchState(next);
+  }, []);
+  // Rows the server itself is generating a setup for, not only waiting in
+  // this page's queue: only those have a start time worth a clock.
+  const [serverGeneratingIds, setServerGeneratingIds] = useState<string[]>([]);
+  const lastLoadAt = useRef<number | null>(null);
+  // Every answer from the server passes through here.
+  const fromServer = useCallback((result: BatchRecord) => {
+    lastLoadAt.current = Date.now();
+    setServerGeneratingIds(
+      result.workspaces
+        .filter(
+          (workspace) =>
+            workspace.status === "setup_generating" &&
+            !isStaleGeneration(workspace.status, workspace.updatedAt),
+        )
+        .map((workspace) => workspace.id),
+    );
+    return result;
+  }, []);
+  // The rows each running generation queue still shows as generating.
+  const queues = useRef(new Set<{ waiting: string[] }>());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -62,24 +104,36 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
   const [working, setWorking] = useState(false);
   const refreshBatch = useCallback(
     async (signal?: AbortSignal) => {
-      const result = await getBatch(batchId, signal);
+      const result = fromServer(await getBatch(batchId, signal));
       setBatch(result);
       return result;
     },
-    [batchId],
+    [batchId, fromServer, setBatch],
   );
 
   // Generates the given rows one request each, then reads the batch once
   // more and reports from the rows' final statuses.
   const generateTargets = useCallback(
     async (ids: string[], signal?: AbortSignal) => {
-      const { failedRequests } = await generateEachSetup({
-        batchId,
-        generate: generateBatchSetups,
-        ids,
-        onBatch: (next, waitingIds) => setBatch(keepWaitingRowsGenerating(next, waitingIds)),
-        signal,
-      });
+      const queue = { waiting: ids };
+
+      queues.current.add(queue);
+      let failedRequests = 0;
+
+      try {
+        ({ failedRequests } = await generateEachSetup({
+          batchId,
+          generate: generateBatchSetups,
+          ids,
+          onBatch: (next, waitingIds) => {
+            queue.waiting = waitingIds;
+            setBatch(keepWaitingRowsGenerating(fromServer(next), waitingIds));
+          },
+          signal,
+        }));
+      } finally {
+        queues.current.delete(queue);
+      }
 
       if (signal?.aborted) {
         return;
@@ -97,7 +151,7 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
         setFeedback("Course setup generation finished for the selected files.");
       }
     },
-    [batchId, refreshBatch],
+    [batchId, fromServer, refreshBatch, setBatch],
   );
 
   // Generation started from a button stops starting requests when the page
@@ -111,7 +165,7 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
 
     void getBatch(batchId, controller.signal)
       .then(async (result) => {
-        setBatch(result);
+        setBatch(fromServer(result));
         // The rows show while their setups generate.
         setLoading(false);
         const hasGenerationWork = result.workspaces.some(
@@ -146,7 +200,83 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
       });
 
     return () => controller.abort();
-  }, [batchId, generateTargets]);
+  }, [batchId, fromServer, generateTargets, setBatch]);
+
+  const hasLiveRows =
+    batch?.workspaces.some((workspace) => LIVE_STATUSES.has(workspace.status)) ??
+    false;
+  const loadNow = useRef<(() => void) | null>(null);
+
+  // While rows move on by themselves, read the batch 20 s after each read
+  // ends; skip while the tab is hidden and catch up on return. It never
+  // starts generation itself, keeps the rows a running queue still shows as
+  // generating, and drops an answer that a newer change overtook.
+  useEffect(() => {
+    if (!hasLiveRows) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    let reading = false;
+    let timer: number | undefined;
+
+    // A hidden tab skips the read but keeps the timer, so a return the
+    // guard turns away still gets the next read on time.
+    function schedule() {
+      timer = window.setTimeout(() => {
+        if (isPageHidden()) {
+          schedule();
+        } else {
+          void load();
+        }
+      }, REFRESH_MS);
+    }
+
+    async function load() {
+      if (reading || signal.aborted) {
+        return;
+      }
+
+      reading = true;
+      window.clearTimeout(timer);
+      const changesAtStart = batchChanges.current;
+
+      try {
+        const result = await getBatch(batchId, signal);
+
+        if (!signal.aborted && batchChanges.current === changesAtStart) {
+          const waiting = [...queues.current].flatMap((queue) => queue.waiting);
+
+          setBatchState(keepWaitingRowsGenerating(fromServer(result), waiting));
+        }
+      } catch {
+        // A failed background read keeps the rows on screen; the next one
+        // tries again.
+      } finally {
+        reading = false;
+
+        if (!signal.aborted) {
+          schedule();
+        }
+      }
+    }
+
+    loadNow.current = () => void load();
+    schedule();
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      loadNow.current = null;
+    };
+  }, [batchId, fromServer, hasLiveRows]);
+
+  useOnPageVisible(() => {
+    if (shouldRefreshOnReturn(lastLoadAt.current, Date.now())) {
+      loadNow.current?.();
+    }
+  }, hasLiveRows);
 
   if (loading) {
     return <PageMessage message="Loading batch…" />;
@@ -169,6 +299,14 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
   const setupErrorIds = currentBatch.workspaces
     .filter((workspace) => workspace.status === "setup_error")
     .map((workspace) => workspace.id);
+  // Rows with a known start: Kyron building a draft, or the server
+  // generating a setup. Rows only waiting in this page's queue have none.
+  const timedRows = currentBatch.workspaces.filter(
+    (workspace) =>
+      workspace.status === "generating" ||
+      (workspace.status === "setup_generating" &&
+        serverGeneratingIds.includes(workspace.id)),
+  );
 
   async function runGeneration(workspaceIds?: string[]) {
     setWorking(true);
@@ -224,12 +362,14 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
     setError("");
     try {
       setBatch(
-        await updateBatchWorkspace(
-          batchId,
-          workspaceId,
-          setup,
-          attachToKyron,
-          includeInCalibration,
+        fromServer(
+          await updateBatchWorkspace(
+            batchId,
+            workspaceId,
+            setup,
+            attachToKyron,
+            includeInCalibration,
+          ),
         ),
       );
       setReviewId(null);
@@ -401,6 +541,7 @@ export function BatchDetailPage({ batchId }: { batchId: string }) {
         <BatchDraftList
           busy={working}
           items={filteredItems}
+          runningSince={Object.fromEntries(timedRows.map((row) => [row.id, row.updatedAt]))}
           onEdit={setReviewId}
           onRemove={(id) => void removeWorkspace(id)}
           onRetry={(id) => void runGeneration([id])}

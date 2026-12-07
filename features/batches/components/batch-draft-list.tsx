@@ -13,6 +13,7 @@ import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import type {
   BatchDraftItem,
   BatchDraftStatus,
@@ -29,6 +30,9 @@ type BatchDraftListProps = {
   onRetry: (id: string) => void;
   onSelectionChange: (id: string, selected: boolean) => void;
   onSelectReady: (selected: boolean) => void;
+  // When each running row's work began, for rows with a known start: Kyron
+  // building a draft, or the server generating a setup.
+  runningSince?: Record<string, string>;
 };
 
 export function BatchDraftList({
@@ -40,6 +44,7 @@ export function BatchDraftList({
   onRetry,
   onSelectionChange,
   onSelectReady,
+  runningSince = {},
 }: BatchDraftListProps) {
   if (items.length === 0) {
     return (
@@ -76,6 +81,7 @@ export function BatchDraftList({
             onRemove={onRemove}
             onRetry={onRetry}
             onSelectionChange={onSelectionChange}
+            runningSince={runningSince[item.id] ?? null}
             selected={selectedIds.includes(item.id)}
           />
         ))}
@@ -112,6 +118,7 @@ export function BatchDraftList({
                 onRemove={onRemove}
                 onRetry={onRetry}
                 onSelectionChange={onSelectionChange}
+                runningSince={runningSince[item.id] ?? null}
                 selected={selectedIds.includes(item.id)}
               />
             ))}
@@ -125,6 +132,7 @@ export function BatchDraftList({
 function DesktopBatchItem({
   busy,
   item,
+  runningSince,
   selected,
   onEdit,
   onRemove,
@@ -174,6 +182,7 @@ function DesktopBatchItem({
       </td>
       <td className="py-4 pr-4">
         <StatusBadge status={item.status} />
+        <RunningFor since={runningSince} />
         <p className="mt-1 max-w-52 text-xs text-muted-foreground">
           {item.statusMessage}
         </p>
@@ -192,8 +201,16 @@ function DesktopBatchItem({
 }
 
 function MobileBatchItem(props: BatchItemProps) {
-  const { busy, item, selected, onEdit, onRemove, onRetry, onSelectionChange } =
-    props;
+  const {
+    busy,
+    item,
+    runningSince,
+    selected,
+    onEdit,
+    onRemove,
+    onRetry,
+    onSelectionChange,
+  } = props;
 
   return (
     <article className="grid gap-4 px-5 py-5">
@@ -211,7 +228,10 @@ function MobileBatchItem(props: BatchItemProps) {
             {sourceFileDescription(item)} · {attachmentLabel(item)}
           </p>
         </div>
-        <StatusBadge status={item.status} />
+        <div className="grid justify-items-end">
+          <StatusBadge status={item.status} />
+          <RunningFor since={runningSince} />
+        </div>
       </div>
       <div>
         <p className="text-sm font-medium">
@@ -235,6 +255,7 @@ function MobileBatchItem(props: BatchItemProps) {
 type BatchItemProps = {
   busy: boolean;
   item: BatchDraftItem;
+  runningSince: string | null;
   selected: boolean;
   onEdit: (id: string) => void;
   onRemove: (id: string) => void;
@@ -331,6 +352,15 @@ function ItemActions({
       ) : null}
     </div>
   );
+}
+
+// "for 3m 12s" under a running row's status, ticking.
+function RunningFor({ since }: { since: string | null }) {
+  return since ? (
+    <p className="mt-1 text-xs text-muted-foreground">
+      for <ElapsedTime since={since} />
+    </p>
+  ) : null;
 }
 
 export function StatusBadge({ status }: { status: BatchDraftStatus }) {

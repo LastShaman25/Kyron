@@ -10,6 +10,9 @@ export type DraftPollingPhase =
   | "request_error";
 
 export type DraftPollingState = {
+  // A status request is in flight: the first load, a timed poll, the poll on
+  // coming back to the tab, or Check now.
+  checking: boolean;
   draft: Draft | null;
   errorMessage: string | null;
   lastCheckedAt: Date | null;

@@ -11,6 +11,7 @@ import { InlineNotice } from "@/components/ui/inline-notice";
 import { PageHeader } from "@/components/ui/page-header";
 import { rerunQaRun } from "@/features/qa/api";
 import { StageBadge } from "@/features/qa/components/qa-badges";
+import { QaLiveStatus } from "@/features/qa/components/qa-live-status";
 import {
   ACTIVE_STAGES,
   DOMAIN_LABELS,
@@ -23,9 +24,12 @@ import type { QaRunDetailResponse } from "@/types/api";
 
 export function QaRunSummary({
   detail,
+  nextCheckAt = null,
   onChanged,
 }: {
   detail: QaRunDetailResponse;
+  // When the next render check may run, from the page's QA loop.
+  nextCheckAt?: number | null;
   onChanged: (detail: QaRunDetailResponse) => void;
 }) {
   const { lesson, run } = detail;
@@ -54,10 +58,14 @@ export function QaRunSummary({
         title={lesson.title}
       />
       <InlineNotice tone={noticeTone(run.stage, run.media?.status === "failed")}>
-        <span className="flex flex-wrap items-center gap-2">
-          {active ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : null}
-          {run.stageMessage}
-        </span>
+        {active ? (
+          <QaLiveStatus active nextCheckAt={nextCheckAt} run={run} />
+        ) : (
+          <span className="grid gap-1.5">
+            <span>{run.stageMessage}</span>
+            <QaLiveStatus active={false} nextCheckAt={null} run={run} />
+          </span>
+        )}
       </InlineNotice>
       <p className="text-xs text-muted-foreground">
         Model usage: {run.usage.calls} call(s), {formatTokens(run.usage.inputTokens)} input and{" "}

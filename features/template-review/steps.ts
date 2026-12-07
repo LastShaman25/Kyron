@@ -1,10 +1,18 @@
 import { ACTIVE_STAGES } from "@/features/qa/labels";
+import {
+  draftWorkLocation,
+  qaRunLocation,
+  qaStepLocation,
+  type WorkLocationInfo,
+} from "@/lib/work-location";
 import type { DraftStatus, DraftWorkspace, QaRun } from "@/types/api";
 
 export type CourseStepState = "done" | "current" | "upcoming" | "attention";
 
-// What the steps read from the lesson check.
-export type StepLessonRun = Pick<QaRun, "stage" | "renderApproval" | "media">;
+// What the steps read from the lesson check. The source and current step say
+// where QA is working; pages that don't have them still get the steps.
+export type StepLessonRun = Pick<QaRun, "stage" | "renderApproval" | "media"> &
+  Partial<Pick<QaRun, "source" | "currentStep">>;
 
 export type CourseStep = {
   key: "prompt" | "plan" | "build" | "check" | "video";
@@ -12,17 +20,31 @@ export type CourseStep = {
   state: CourseStepState;
   detail: string;
   href: string;
+  // Where the current step's work is happening; null for other steps.
+  where: WorkLocationInfo | null;
 };
+
+// Work this page is doing that the stored records don't show yet.
+export type CourseStepActivity = {
+  planDrafting?: boolean;
+  // The setup check is still checking or fixing the drafted plan.
+  setupChecking?: boolean;
+  submitting?: boolean;
+};
+
+const YOUR_TURN = (note: string): WorkLocationInfo => ({ place: "person", note });
 
 // Where a course stands in the flow: upload and prompt → plan → Kyron builds
 // the course and QA checks its content and scene setup → the person checks
 // the content and scenes and approves → video. The lesson run is optional:
 // undefined until a page has loaded it.
 export function courseSteps({
+  activity = {},
   draftStatus,
   lessonRun,
   workspace,
 }: {
+  activity?: CourseStepActivity;
   draftStatus: DraftStatus | null;
   // undefined: not loaded (yet) on this page; null: no run yet.
   lessonRun: StepLessonRun | null | undefined;
@@ -38,32 +60,55 @@ export function courseSteps({
   const qaStopped = lessonRun?.stage === "blocked" || lessonRun?.stage === "error";
   const renderFailed = lessonRun?.media?.status === "failed" || (approved && qaStopped);
   const build = buildStep({ approval, draftStatus, generated, lessonRun, qaStopped, submitted });
+  const promptState: CourseStepState = prompted || submitted ? "done" : "current";
+  const planState: CourseStepState = submitted ? "done" : prompted ? "current" : "upcoming";
+  const checkState: CourseStepState = approved ? "done" : build.state === "done" ? "current" : "upcoming";
+  const videoState: CourseStepState = !approved
+    ? "upcoming"
+    : approval?.renderingOff || renderFailed
+      ? "attention"
+      : lessonRun?.media?.status === "checked"
+        ? "done"
+        : "current";
 
   return [
     {
       key: "prompt",
       label: "Upload & prompt",
-      state: prompted || submitted ? "done" : "current",
+      state: promptState,
       detail: prompted || submitted ? "Source and prompt added" : "Add a file and a prompt",
       href: editor,
+      where: promptState === "current" ? YOUR_TURN("add a file and a prompt") : null,
     },
     {
       key: "plan",
       label: "Plan",
-      state: submitted ? "done" : prompted ? "current" : "upcoming",
+      state: planState,
       detail: submitted ? "Plan sent to Kyron" : "Outcome, audience and length",
       href: editor,
+      where:
+        planState !== "current"
+          ? null
+          : activity.submitting
+            ? draftWorkLocation("submitting")
+            : activity.planDrafting
+              ? draftWorkLocation("drafting_plan")
+              : activity.setupChecking
+                ? draftWorkLocation("checking_plan")
+                : YOUR_TURN("review the plan, then create the draft"),
     },
     {
       key: "build",
       label: "Build & QA check",
       ...build,
       href: submitted ? review : editor,
+      where: build.state === "current" ? buildLocation({ approval, generated, lessonRun }) : null,
     },
     {
       key: "check",
       label: "Check content & scenes",
-      state: approved ? "done" : build.state === "done" ? "current" : "upcoming",
+      state: checkState,
+      where: checkState === "current" ? YOUR_TURN("check the content and scenes, then approve") : null,
       detail: approved
         ? "Approved"
         : build.state !== "done"
@@ -76,13 +121,8 @@ export function courseSteps({
     {
       key: "video",
       label: "Render video",
-      state: !approved
-        ? "upcoming"
-        : approval?.renderingOff || renderFailed
-          ? "attention"
-          : lessonRun?.media?.status === "checked"
-            ? "done"
-            : "current",
+      state: videoState,
+      where: videoState === "current" ? videoLocation(lessonRun) : null,
       detail: !approved
         ? "Renders after your approval"
         : approval?.renderingOff
@@ -96,6 +136,41 @@ export function courseSteps({
       href: review,
     },
   ];
+}
+
+// While step 3 is current: Kyron while it builds, then Course Studio while QA
+// starts and checks.
+function buildLocation({
+  approval,
+  generated,
+  lessonRun,
+}: {
+  approval: QaRun["renderApproval"] | null;
+  generated: boolean;
+  lessonRun: StepLessonRun | null | undefined;
+}): WorkLocationInfo {
+  if (!generated && !approval) {
+    return draftWorkLocation("building");
+  }
+
+  if (!lessonRun) {
+    return draftWorkLocation("starting_qa");
+  }
+
+  return (
+    (lessonRun.source ? qaRunLocation({ ...lessonRun, source: lessonRun.source }) : null) ?? {
+      place: "studio",
+      note: "checking the content and scene setup",
+    }
+  );
+}
+
+// While step 5 is current: Kyron renders; Course Studio asks for the render
+// and checks the narration afterwards.
+function videoLocation(lessonRun: StepLessonRun | null | undefined): WorkLocationInfo {
+  return lessonRun?.currentStep && lessonRun.source
+    ? qaStepLocation(lessonRun.currentStep, { ...lessonRun, source: lessonRun.source })
+    : { place: "kyron", note: "rendering the videos" };
 }
 
 // Step 3: Kyron builds the course, then QA checks its content and scene setup

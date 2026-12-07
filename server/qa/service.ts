@@ -42,7 +42,7 @@ import type {
 
 import { resolveContentSource, videoOffReason } from "./content-sources";
 import { recordDefect } from "./defects";
-import { processNextStep, renderBudgetProblem, startQaRun } from "./pipeline";
+import { headStepStatus, processNextStep, renderBudgetProblem, startQaRun } from "./pipeline";
 import {
   attachSnapshotReview,
   claimRun,
@@ -438,6 +438,9 @@ export async function listRunSummaries(user: CurrentUser): Promise<QaRunSummary[
     totalFindings: run.findings.length,
     createdAt: run.createdAt,
     completedAt: run.completedAt,
+    currentStep: run.pendingSteps[0]?.kind ?? null,
+    stageSince: run.stageSince ?? run.updatedAt,
+    media: run.media ? { source: run.media.source } : null,
   }));
 }
 
@@ -974,6 +977,9 @@ export function toPublicRun(run: StoredQaRun): QaRun {
     lengths: run.lengths ?? null,
     videoFormat: run.videoFormat ?? null,
     videoRequests: run.videoRequests ?? 0,
+    stageSince: run.stageSince ?? run.updatedAt,
+    busySince: run.busySince !== undefined ? run.busySince : run.pendingSteps.length > 0 ? run.updatedAt : null,
+    currentStep: run.pendingSteps[0]?.kind ?? null,
   };
 }
 
@@ -1233,9 +1239,16 @@ function queueSteps(run: StoredQaRun, steps: StoredQaRun["pendingSteps"]): Store
     run.pendingSteps.some((queued) => JSON.stringify(queued) === JSON.stringify(step)),
   );
 
-  return alreadyQueued
-    ? run
-    : { ...run, pendingSteps: [...run.pendingSteps, ...steps], completedAt: null };
+  if (alreadyQueued) {
+    return run;
+  }
+
+  const queued = { ...run, pendingSteps: [...run.pendingSteps, ...steps], completedAt: null };
+
+  // Work queued on an idle run (a decision, a human check, an uploaded video)
+  // shows what it is doing at once, as the pipeline would when that step is
+  // next, instead of the settled message with a spinner beside it.
+  return run.pendingSteps.length === 0 && steps[0] ? { ...queued, ...headStepStatus(steps[0]) } : queued;
 }
 
 async function updateRunOrThrow(

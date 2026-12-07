@@ -2,14 +2,19 @@
 
 import { LoaderCircle } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { PageHeader } from "@/components/ui/page-header";
+import { WorkLocation } from "@/components/ui/work-location";
 import { listProductionJobs } from "@/features/qa/api";
 import { formatDateTime, messageFromError } from "@/features/qa/labels";
+import { isPageHidden, shouldRefreshOnReturn } from "@/features/shared/live/page-visible";
+import { useOnPageVisible } from "@/features/shared/live/use-live";
+import { productionJobLocation, productionStageStartedAt } from "@/lib/work-location";
 import type { ProductionJob, ProductionStage } from "@/types/api";
 
 const REFRESH_MS = 15_000;
@@ -34,32 +39,78 @@ type JobsState =
 // scheduler; the page refreshes on its own.
 export function QaProductionPage() {
   const [state, setState] = useState<JobsState>({ status: "loading" });
+  // A failed refresh keeps the last list on screen and says so here.
+  const [refreshError, setRefreshError] = useState("");
+  const loadNow = useRef<(() => void) | null>(null);
+  const lastLoadAt = useRef<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
+    const { signal } = controller;
+    let loading = false;
+    let timer: number | undefined;
 
+    // A hidden tab skips the load but keeps the timer; the return to the tab
+    // loads at once.
+    function schedule() {
+      timer = window.setTimeout(() => {
+        if (isPageHidden()) {
+          schedule();
+        } else {
+          void load();
+        }
+      }, REFRESH_MS);
+    }
+
+    // The next load starts 15 s after this one ends, so slow answers never
+    // pile up. A load while one is running is dropped.
     async function load() {
-      try {
-        const { jobs } = await listProductionJobs(controller.signal);
+      if (loading || signal.aborted) {
+        return;
+      }
 
-        if (!controller.signal.aborted) {
+      loading = true;
+      window.clearTimeout(timer);
+
+      try {
+        const { jobs } = await listProductionJobs(signal);
+
+        if (!signal.aborted) {
           setState({ status: "ready", jobs });
+          setRefreshError("");
         }
       } catch (error) {
-        if (!controller.signal.aborted) {
-          setState({ status: "error", message: messageFromError(error, "Production jobs could not be loaded.") });
+        if (!signal.aborted) {
+          const message = messageFromError(error, "Production jobs could not be loaded.");
+
+          setState((current) => (current.status === "ready" ? current : { status: "error", message }));
+          setRefreshError(message);
+        }
+      } finally {
+        loading = false;
+        lastLoadAt.current = Date.now();
+
+        if (!signal.aborted) {
+          schedule();
         }
       }
     }
 
+    loadNow.current = () => void load();
     void load();
-    const timer = window.setInterval(() => void load(), REFRESH_MS);
 
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      loadNow.current = null;
     };
   }, []);
+
+  useOnPageVisible(() => {
+    if (shouldRefreshOnReturn(lastLoadAt.current, Date.now())) {
+      loadNow.current?.();
+    }
+  });
 
   return (
     <div className="grid gap-6">
@@ -74,6 +125,11 @@ export function QaProductionPage() {
         </p>
       ) : null}
       {state.status === "error" ? <InlineNotice tone="error">{state.message}</InlineNotice> : null}
+      {state.status === "ready" && refreshError ? (
+        <InlineNotice tone="warning">
+          Showing the last loaded list. The refresh failed: {refreshError}
+        </InlineNotice>
+      ) : null}
       {state.status === "ready" && state.jobs.length === 0 ? (
         <InlineNotice tone="info">No courses yet. Generating a course setup starts a production job.</InlineNotice>
       ) : null}
@@ -94,6 +150,7 @@ export function QaProductionPage() {
 
 function JobRow({ job }: { job: ProductionJob }) {
   const stage = STAGES[job.stage];
+  const location = productionJobLocation(job);
 
   return (
     <li className="grid gap-2 py-3 text-sm md:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_minmax(0,1fr)] md:gap-4">
@@ -105,6 +162,15 @@ function JobRow({ job }: { job: ProductionJob }) {
           <Badge variant={stage.variant}>{stage.label}</Badge>
           {job.kyronDraftId ? <span className="text-xs text-muted-foreground">Kyron draft {job.kyronDraftId}</span> : null}
         </div>
+        {location ? (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {/* A person's to-do is listed beside the row, so only say whose turn it is. */}
+            <WorkLocation location={location} showNote={location.place !== "person"} />
+            <span>
+              for <ElapsedTime since={productionStageStartedAt(job)} />
+            </span>
+          </div>
+        ) : null}
         <p className="text-muted-foreground">{job.stageMessage}</p>
       </div>
       <div className="grid content-start gap-1">

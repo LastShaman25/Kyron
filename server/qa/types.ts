@@ -6,6 +6,7 @@ import type {
   QaLessonContent,
   QaReference,
   QaRun,
+  QaStepKind,
 } from "@/types/api";
 
 export type ScriptEvaluatorId = Exclude<QaEvaluatorId, "media" | "human">;
@@ -22,6 +23,10 @@ export type QaStep =
   | { kind: "video_poll"; attempt: number }
   | { kind: "media_check" }
   | { kind: "finalize" };
+
+// Every step kind is one the page knows how to place.
+type AssertStepKinds<T extends QaStepKind> = T;
+export type StoredStepKind = AssertStepKinds<QaStep["kind"]>;
 
 export type StoredQaRun = QaRun & {
   pendingSteps: QaStep[];

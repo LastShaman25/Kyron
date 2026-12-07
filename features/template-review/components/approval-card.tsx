@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { approveQaRender } from "@/features/qa/api";
+import { QaLiveStatus } from "@/features/qa/components/qa-live-status";
 import { formatDateTime, messageFromError } from "@/features/qa/labels";
 import {
   approvalEffect,
@@ -23,10 +24,13 @@ import type { QaRunDetailResponse } from "@/types/api";
 // fixes are on the QA record, not here.
 export function ApprovalCard({
   detail,
+  nextCheckAt = null,
   onChanged,
   onRerun,
 }: {
   detail: QaRunDetailResponse;
+  // When the next render check may run, from the page's QA loop.
+  nextCheckAt?: number | null;
   onChanged: (detail: QaRunDetailResponse | null) => void;
   onRerun: (runId: string) => Promise<void>;
 }) {
@@ -47,19 +51,14 @@ export function ApprovalCard({
           <p className="text-warning-foreground">{writeBlockedNotice(detail.writeBlockedBy)}</p>
         ) : null}
         {view === "working" ? (
-          <div className="grid gap-1" role="status">
-            <p className="flex items-center gap-2 text-muted-foreground">
-              <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-              QA is checking and fixing the course…
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {run.stageMessage} The course appears here for your approval when QA finishes.
-            </p>
+          <div className="grid gap-2" role="status">
+            <p>QA is checking and fixing the course. It appears here for your approval when QA finishes.</p>
+            <QaLiveStatus active className="text-muted-foreground" nextCheckAt={nextCheckAt} run={run} />
           </div>
         ) : view === "pending" ? (
           <ApproveControl onChanged={onChanged} runId={run.id} videoRenderingOn={detail.videoRenderingOn} />
         ) : view === "approved" ? (
-          <ApprovedState detail={detail} onChanged={onChanged} onRerun={onRerun} />
+          <ApprovedState detail={detail} nextCheckAt={nextCheckAt} onChanged={onChanged} onRerun={onRerun} />
         ) : (
           <p className="text-muted-foreground">{run.stageMessage}</p>
         )}
@@ -130,10 +129,12 @@ function ApproveControl({
 
 function ApprovedState({
   detail,
+  nextCheckAt,
   onChanged,
   onRerun,
 }: {
   detail: QaRunDetailResponse;
+  nextCheckAt: number | null;
   onChanged: (detail: QaRunDetailResponse | null) => void;
   onRerun: (runId: string) => Promise<void>;
 }) {
@@ -164,10 +165,9 @@ function ApprovedState({
       ) : run.media?.status === "failed" || stopped ? (
         <RenderFailed detail={detail} onRerun={onRerun} />
       ) : detail.pendingStepCount > 0 ? (
-        <p className="flex items-center gap-2 text-muted-foreground" role="status">
-          <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-          {run.stageMessage}
-        </p>
+        <div className="text-muted-foreground" role="status">
+          <QaLiveStatus active nextCheckAt={nextCheckAt} run={run} />
+        </div>
       ) : (
         <p className="text-muted-foreground">{run.stageMessage}</p>
       )}

@@ -397,10 +397,29 @@ describe("applying a course-setup suggestion", () => {
 
   it("applies it from the draft page, then verifies and re-checks the setup", async () => {
     const { finding, run, setup } = await checkedSetup();
-    const response = await applySetupSuggestion("ws-1", finding.id, user);
+    // A fixed clock, so the new step's start time can be checked exactly.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-12-07T11:30:00.000Z"));
+
+    let response: Awaited<ReturnType<typeof applySetupSuggestion>>;
+
+    try {
+      response = await applySetupSuggestion("ws-1", finding.id, user);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(response.setup?.pendingStepCount).toBeGreaterThan(0);
     expect(firstFinding(response.setup!.run)).toMatchObject({ status: "accepted", decision: { outcome: "accepted" } });
+    // The page shows the work that just started, not the settled "passed"
+    // message, with its clocks starting now.
+    expect(response.setup?.run).toMatchObject({
+      stage: "repairing",
+      stageMessage: "Revising the content…",
+      currentStep: "revise",
+      stageSince: "2026-12-07T11:30:00.000Z",
+      busySince: "2026-12-07T11:30:00.000Z",
+    });
 
     const finished = await runToCompletion(run.id);
 
@@ -1036,6 +1055,59 @@ describe("generated-lesson QA", () => {
       expect(checked?.pendingSteps[0]).toMatchObject({ kind: "video_poll", attempt: 2 });
       expect(checked?.nextStepAt).toBeNull();
       expect((await getRunDetail(run.id, user)).nextStepInMs).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells the page which step is running and since when, keeping a render's clock across its checks", async () => {
+    fakeKyronSource(fixedPacket(), { video: true });
+
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    const started = await getRunDetail(run.id, user);
+
+    expect(started.run.currentStep).toBe("snapshot");
+    expect(started.run.busySince).toBeTruthy();
+    expect(started.run.stageSince).toBeTruthy();
+
+    // Waiting for the approval: nothing queued, so no step and no busy spell.
+    await runToCompletion(run.id);
+    const waiting = await getRunDetail(run.id, user);
+
+    expect(waiting.run).toMatchObject({ stage: "awaiting_approval", currentStep: null, busySince: null });
+
+    process.env.QA_VIDEO_POLL_MS = "0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    try {
+      vi.setSystemTime(Date.parse("2026-12-07T10:00:00.000Z"));
+      await approveRender(run.id, user);
+      await processNextStep(run.id);
+
+      const rendering = await getRunDetail(run.id, user);
+
+      expect(rendering.run).toMatchObject({
+        currentStep: "video_poll",
+        stageMessage: "Waiting for video generation…",
+        stageSince: "2026-12-07T10:00:00.000Z",
+        busySince: "2026-12-07T10:00:00.000Z",
+      });
+
+      // A later render check keeps the same message, so the clock keeps running.
+      vi.setSystemTime(Date.parse("2026-12-07T10:05:00.000Z"));
+      await processNextStep(run.id);
+
+      const later = await getRunDetail(run.id, user);
+
+      expect(later.run.currentStep).toBe("video_poll");
+      expect(later.run.stageSince).toBe("2026-12-07T10:00:00.000Z");
+      expect(later.run.updatedAt).toBe("2026-12-07T10:05:00.000Z");
     } finally {
       vi.useRealTimers();
     }

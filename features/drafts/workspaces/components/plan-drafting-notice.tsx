@@ -1,8 +1,11 @@
 import { LoaderCircle, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import { InlineNotice } from "@/components/ui/inline-notice";
+import { WorkLocation } from "@/components/ui/work-location";
 import type { CourseSetupGeneratorState } from "@/features/drafts/workspaces/hooks/use-course-setup-generator";
+import { draftWorkLocation } from "@/lib/work-location";
 
 // The generator's own message when the server gives no reason.
 const GENERIC_FAILURE = "The course setup could not be generated.";
@@ -15,11 +18,14 @@ export function PlanDraftingNotice({
   needsPlan,
   onEditPrompt,
   onDraft,
+  startedAt = null,
 }: {
   generatorState: CourseSetupGeneratorState;
   needsPlan: boolean;
   onEditPrompt: () => void;
   onDraft: () => void;
+  // When the running draft began (ms), for its clock.
+  startedAt?: number | null;
 }) {
   if (generatorState.phase === "generating") {
     return (
@@ -29,8 +35,12 @@ export function PlanDraftingNotice({
         role="status"
       >
         <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-primary" />
-        <div className="grid gap-1">
-          <p className="text-sm font-medium">Drafting your plan…</p>
+        <div className="grid gap-1.5">
+          <p className="text-sm font-medium">
+            Drafting your plan…{" "}
+            <ElapsedTime className="font-normal text-muted-foreground" since={startedAt} />
+          </p>
+          <WorkLocation location={draftWorkLocation("drafting_plan")} />
           <p className="text-xs leading-relaxed text-muted-foreground">
             The AI reads your prompt and files, drafts the outcome, audience and length, and QA checks them. This
             usually takes under a minute.

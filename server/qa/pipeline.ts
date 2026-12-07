@@ -1342,11 +1342,12 @@ function applyStepResult(run: StoredQaRun, result: StepResult): StoredQaRun {
     return updated;
   }
 
-  return {
-    ...updated,
-    stage: stageForStep(updated.pendingSteps[0]),
-    stageMessage: `${describeStep(updated.pendingSteps[0])}…`,
-  };
+  return { ...updated, ...headStepStatus(updated.pendingSteps[0]) };
+}
+
+// The stage and message a run shows while a step is next in line.
+export function headStepStatus(step: QaStep): Pick<StoredQaRun, "stage" | "stageMessage"> {
+  return { stage: stageForStep(step), stageMessage: `${describeStep(step)}…` };
 }
 
 function blocked(message: string): StepResult {

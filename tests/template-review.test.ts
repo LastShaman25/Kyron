@@ -365,4 +365,61 @@ describe("course steps", () => {
     expect(steps.map((step) => step.state)).toEqual(["done", "done", "done", "done", "attention"]);
     expect(steps[4].detail).toBe("The render did not finish");
   });
+
+  it("says where the current step's work is happening, and only for the current step", () => {
+    const where = (input: Parameters<typeof courseSteps>[0]) =>
+      courseSteps(input).map((step) => (step.where ? `${step.where.place}: ${step.where.note}` : null));
+    const notSent = { ...workspace, kyronDraftId: null };
+    const approvedRender = { status: "approved", requestedAt: "", snapshotId: "s", decidedBy: "CPE Admin", decidedAt: "", rendersAllowed: 2 } as const;
+
+    expect(where({ draftStatus: null, lessonRun: null, workspace: { ...notSent, sourceText: "" } })[0]).toBe(
+      "person: add a file and a prompt",
+    );
+    expect(where({ draftStatus: null, lessonRun: null, workspace: notSent })[1]).toBe(
+      "person: review the plan, then create the draft",
+    );
+    expect(where({ activity: { planDrafting: true }, draftStatus: null, lessonRun: null, workspace: notSent })[1]).toBe(
+      "studio: drafting and checking the plan",
+    );
+    expect(where({ activity: { setupChecking: true }, draftStatus: null, lessonRun: null, workspace: notSent })[1]).toBe(
+      "studio: checking the plan",
+    );
+    expect(where({ activity: { submitting: true }, draftStatus: null, lessonRun: null, workspace: notSent })[1]).toBe(
+      "studio: checking the plan, then sending it to Kyron",
+    );
+    expect(where({ draftStatus: "started", lessonRun: null, workspace })).toEqual([
+      null, null, "kyron: building the course", null, null,
+    ]);
+    expect(where({ draftStatus: "done", lessonRun: null, workspace })[2]).toBe("studio: starting the quality check");
+    expect(
+      where({
+        draftStatus: "done",
+        lessonRun: { stage: "snapshot", renderApproval: null, media: null, source: "kyron_mcp", currentStep: "snapshot" },
+        workspace,
+      })[2],
+    ).toBe("studio: reading the course from Kyron");
+    // A page that hasn't got the run's source still places QA in Course Studio.
+    expect(where({ draftStatus: "done", lessonRun: { stage: "checking", renderApproval: null, media: null }, workspace })[2]).toBe(
+      "studio: checking the content and scene setup",
+    );
+    expect(
+      where({ draftStatus: "done", lessonRun: { stage: "awaiting_approval", renderApproval: pendingApproval, media: null }, workspace })[3],
+    ).toBe("person: check the content and scenes, then approve");
+    expect(
+      where({
+        draftStatus: "done",
+        lessonRun: { stage: "video", renderApproval: approvedRender, media: null, source: "kyron_mcp", currentStep: "video_poll" },
+        workspace,
+      })[4],
+    ).toBe("kyron: rendering the videos");
+    expect(
+      where({
+        draftStatus: "done",
+        lessonRun: { stage: "media_check", renderApproval: approvedRender, media: null, source: "kyron_mcp", currentStep: "media_check" },
+        workspace,
+      })[4],
+    ).toBe("studio: checking the narration with Kyron's captions");
+    // Nothing is placed once a step needs attention.
+    expect(where({ draftStatus: "error", lessonRun: null, workspace })[2]).toBeNull();
+  });
 });

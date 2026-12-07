@@ -2,17 +2,21 @@
 
 import { ArrowLeft, LoaderCircle, RefreshCw } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { PageHeader } from "@/components/ui/page-header";
+import { WorkLocation } from "@/components/ui/work-location";
 import { useDraftPolling } from "@/features/drafts/kyron-drafts/hooks/use-draft-polling";
 import type { DraftPollingState } from "@/features/drafts/kyron-drafts/types";
 import { getDraftWorkspace } from "@/features/drafts/workspaces/api";
 import { rerunQaRun } from "@/features/qa/api";
 import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
 import { messageFromError } from "@/features/qa/labels";
+import { shouldRefreshOnReturn } from "@/features/shared/live/page-visible";
+import { useOnPageVisible } from "@/features/shared/live/use-live";
 import { changedAfterApproval, showsCourse } from "@/features/template-review/approval-state";
 import { ApprovalCard } from "@/features/template-review/components/approval-card";
 import { CourseReview } from "@/features/template-review/components/course-review";
@@ -22,6 +26,7 @@ import { useCourseReview } from "@/features/template-review/hooks/use-course-rev
 import { anchorFromHash, reportTopics } from "@/features/template-review/report";
 import { courseSteps } from "@/features/template-review/steps";
 import { LENGTH_LEVEL_LABELS, levelForDuration, levelTargetsSummary } from "@/lib/length-targets";
+import { draftWorkLocation } from "@/lib/work-location";
 import type { DraftWorkspace, QaRunDetailResponse } from "@/types/api";
 
 const WAIT_FOR_RUN_MS = 15_000;
@@ -35,10 +40,17 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [qaRefreshKey, setQaRefreshKey] = useState(0);
   const polling = useDraftPolling(workspace?.kyronDraftId ?? null);
-  const { applyQa, state: qaState } = useWorkspaceQa(workspaceId, { onSetupSettled: () => undefined, refreshKey: qaRefreshKey });
+  const {
+    applyQa,
+    nextCheckAt,
+    state: qaState,
+  } = useWorkspaceQa(workspaceId, { onSetupSettled: () => undefined, refreshKey: qaRefreshKey });
   const qa = qaState.status === "ready" ? qaState.qa : null;
   const lesson = qa?.lesson ?? null;
   const generated = polling.state.phase === "complete";
+  // When this page last looked for the lesson check, so a quick return to the
+  // tab does not look again.
+  const lastLookAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,6 +79,9 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
       return;
     }
 
+    // Each wait starts right after a look (or when Kyron finished).
+    lastLookAtRef.current = Date.now();
+
     const timer = window.setTimeout(() => {
       checkNow();
       setQaRefreshKey((key) => key + 1);
@@ -74,6 +89,21 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
 
     return () => window.clearTimeout(timer);
   }, [checkNow, generated, lesson, qaRefreshKey]);
+
+  // Coming back to the tab looks at once instead of waiting out the timer.
+  useOnPageVisible(() => {
+    const now = Date.now();
+
+    if (!shouldRefreshOnReturn(lastLookAtRef.current, now)) {
+      return;
+    }
+
+    lastLookAtRef.current = now;
+    // The draft poll re-syncs the draft on its own when the tab comes back
+    // (and queues QA if Kyron finished), so a second sync here would only
+    // race it; reloading the QA state is enough.
+    setQaRefreshKey((key) => key + 1);
+  }, generated && !lesson);
 
   function handleApprovalChange(detail: QaRunDetailResponse | null) {
     if (detail && qa) {
@@ -126,6 +156,7 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
       <ReviewBody
         hasDraft={workspace.kyronDraftId !== null}
         lesson={lesson}
+        nextCheckAt={nextCheckAt.lesson}
         onApprovalChange={handleApprovalChange}
         onCheckDraft={polling.checkNow}
         onRerun={handleRerun}
@@ -139,6 +170,7 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
 function ReviewBody({
   hasDraft,
   lesson,
+  nextCheckAt,
   onApprovalChange,
   onCheckDraft,
   onRerun,
@@ -147,6 +179,7 @@ function ReviewBody({
 }: {
   hasDraft: boolean;
   lesson: QaRunDetailResponse | null;
+  nextCheckAt: number | null;
   onApprovalChange: (detail: QaRunDetailResponse | null) => void;
   onCheckDraft: () => void;
   onRerun: (runId: string) => Promise<void>;
@@ -181,11 +214,24 @@ function ReviewBody({
   }
 
   if (!generated && !lesson) {
-    return <Loading label="Kyron is building the course. This page updates on its own." />;
+    return (
+      <Loading label="Kyron is building the course. This page updates on its own.">
+        <WorkLocation location={draftWorkLocation("building")} />
+        {polling.draft ? (
+          <p>
+            Building for <ElapsedTime since={polling.draft.createdAt} />
+          </p>
+        ) : null}
+      </Loading>
+    );
   }
 
   if (!lesson) {
-    return <Loading label="Kyron finished. Waiting for QA to start checking the course…" />;
+    return (
+      <Loading label="Kyron finished. Waiting for QA to start checking the course…">
+        <WorkLocation location={draftWorkLocation("starting_qa")} />
+      </Loading>
+    );
   }
 
   const stopped = lesson.run.stage === "blocked" || lesson.run.stage === "error" || !lesson.snapshot;
@@ -195,7 +241,7 @@ function ReviewBody({
   // no approval step (pasted content) keeps showing the scenes QA checked.
   return (
     <>
-      <ApprovalCard detail={lesson} onChanged={onApprovalChange} onRerun={onRerun} />
+      <ApprovalCard detail={lesson} nextCheckAt={nextCheckAt} onChanged={onApprovalChange} onRerun={onRerun} />
       {showsCourse(lesson) ? (
         <CourseContent detail={lesson} />
       ) : lesson.pendingStepCount > 0 ? null : stopped ? (
@@ -327,11 +373,24 @@ function StoppedRun({ detail, onRerun }: { detail: QaRunDetailResponse; onRerun:
   );
 }
 
-function Loading({ label }: { label: string }) {
-  return (
+// A spinner and what is happening; any details (where it runs, a clock) go
+// below, outside the status so they are not read out again on each change.
+function Loading({ children, label }: { children?: ReactNode; label: string }) {
+  const status = (
     <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
       <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
       {label}
     </p>
+  );
+
+  if (!children) {
+    return status;
+  }
+
+  return (
+    <div className="grid gap-1.5">
+      {status}
+      <div className="grid justify-items-start gap-1 pl-6 text-xs text-muted-foreground">{children}</div>
+    </div>
   );
 }

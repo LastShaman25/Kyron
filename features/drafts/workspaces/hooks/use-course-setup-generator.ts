@@ -8,14 +8,19 @@ import type { DraftWorkspace, GenerateCourseSetupRequest } from "@/types/api";
 export type CourseSetupGeneratorState = {
   errorMessage: string | null;
   phase: "idle" | "generating" | "generated" | "error";
+  // When the running generation began (ms), for its clock; null otherwise.
+  startedAt: number | null;
+};
+
+const IDLE: CourseSetupGeneratorState = {
+  errorMessage: null,
+  phase: "idle",
+  startedAt: null,
 };
 
 export function useCourseSetupGenerator() {
   const controllerRef = useRef<AbortController | null>(null);
-  const [state, setState] = useState<CourseSetupGeneratorState>({
-    errorMessage: null,
-    phase: "idle",
-  });
+  const [state, setState] = useState<CourseSetupGeneratorState>(IDLE);
 
   async function generate(
     input: GenerateCourseSetupRequest,
@@ -23,13 +28,13 @@ export function useCourseSetupGenerator() {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
-    setState({ errorMessage: null, phase: "generating" });
+    setState({ errorMessage: null, phase: "generating", startedAt: Date.now() });
 
     try {
       const setup = await generateCourseSetup(input, controller.signal);
 
       if (!controller.signal.aborted) {
-        setState({ errorMessage: null, phase: "generated" });
+        setState({ errorMessage: null, phase: "generated", startedAt: null });
         return setup;
       }
     } catch (error) {
@@ -40,11 +45,17 @@ export function useCourseSetupGenerator() {
               ? error.message
               : "The course setup could not be generated.",
           phase: "error",
+          startedAt: null,
         });
       }
     } finally {
       if (controllerRef.current === controller) {
         controllerRef.current = null;
+
+        // Aborted without a newer generation taking over: nothing is running.
+        if (controller.signal.aborted) {
+          setState(IDLE);
+        }
       }
     }
 
@@ -52,7 +63,7 @@ export function useCourseSetupGenerator() {
   }
 
   function reset() {
-    setState({ errorMessage: null, phase: "idle" });
+    setState(IDLE);
   }
 
   useEffect(

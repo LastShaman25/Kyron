@@ -1,6 +1,7 @@
 import { AlertTriangle, Check } from "lucide-react";
 import Link from "next/link";
 
+import { WorkLocation } from "@/components/ui/work-location";
 import type { CourseStep } from "@/features/template-review/steps";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +28,7 @@ export function CourseStepBar({ steps }: { steps: CourseStep[] }) {
                 {step.label}
               </span>
               <span className="text-xs text-muted-foreground">{step.detail}</span>
+              {step.where ? <WorkLocation location={step.where} showNote={false} wrap /> : null}
             </Link>
           </li>
         ))}

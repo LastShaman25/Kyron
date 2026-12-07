@@ -7,6 +7,7 @@ import Link from "next/link";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { CardContent } from "@/components/ui/card";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import { DraftStatusBadge } from "@/features/drafts/shared/components/draft-status-badge";
 import {
   formatAssetType,
@@ -99,7 +100,10 @@ export function WorkspaceRecords({
                   {formatDuration(record.workspace.duration)}
                 </td>
                 <td className="px-4 py-3">
-                  <DraftStatusBadge status={record.status} />
+                  <div className="grid justify-items-start gap-1">
+                    <DraftStatusBadge status={record.status} />
+                    <BuildingFor record={record} />
+                  </div>
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">
                   {formatDraftDate(record.workspace.recordUpdatedAt)}
@@ -137,7 +141,10 @@ function MobileDraftRecord({
             {formatDuration(record.workspace.duration)}
           </p>
         </div>
-        <DraftStatusBadge status={record.status} />
+        <div className="grid shrink-0 justify-items-end gap-1">
+          <DraftStatusBadge status={record.status} />
+          <BuildingFor record={record} />
+        </div>
       </div>
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs text-muted-foreground">
@@ -146,6 +153,22 @@ function MobileDraftRecord({
         <RecordActions onDeleted={onDeleted} record={record} />
       </div>
     </article>
+  );
+}
+
+// How long Kyron has been building, from its own start time, or from the
+// submit while Kyron's draft hasn't loaded.
+function BuildingFor({ record }: { record: DraftRecord }) {
+  const since = record.draft?.createdAt ?? record.workspace.submittedAt;
+
+  if (record.status !== "generating" || !since) {
+    return null;
+  }
+
+  return (
+    <span className="whitespace-nowrap text-xs text-muted-foreground">
+      Building · <ElapsedTime since={since} />
+    </span>
   );
 }
 

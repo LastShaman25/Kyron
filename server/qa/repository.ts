@@ -16,6 +16,7 @@ import type {
   QaRunTarget,
 } from "@/types/api";
 
+import { stampActivity } from "./activity";
 import type {
   ContentVersionFilter,
   NewContentVersion,
@@ -178,7 +179,9 @@ export async function markSnapshotReviewUnavailable(id: string): Promise<void> {
   `;
 }
 
-export async function saveRun(run: StoredQaRun): Promise<StoredQaRun> {
+export async function saveRun(saved: StoredQaRun): Promise<StoredQaRun> {
+  const run = stampActivity(null, saved, saved.createdAt);
+
   await getDatabase()`
     INSERT INTO qa_runs (
       id, lesson_id, workspace_id, target, stage, owner_id,
@@ -282,13 +285,15 @@ export async function updateRun(
       return null;
     }
 
-    const next = await mutate(toStoredRun(rows[0]));
+    const previous = toStoredRun(rows[0]);
+    const next = await mutate(previous);
 
     if (!next) {
       return null;
     }
 
-    const updated = { ...next, updatedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const updated = stampActivity(previous, { ...next, updatedAt: now }, now);
     const written = (await sql`
       UPDATE qa_runs
       SET

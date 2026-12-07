@@ -18,7 +18,7 @@ import { useQaRun } from "@/features/qa/hooks/use-qa-run";
 import { isKyronLesson } from "@/features/qa/labels";
 
 export function QaRunPage({ isAdmin, runId }: { isAdmin: boolean; runId: string }) {
-  const { applyDetail, state } = useQaRun(runId);
+  const { applyDetail, nextCheckAt, state } = useQaRun(runId);
 
   if (state.status === "loading") {
     return (
@@ -43,7 +43,7 @@ export function QaRunPage({ isAdmin, runId }: { isAdmin: boolean; runId: string 
 
   return (
     <div className="grid gap-6">
-      <QaRunSummary detail={detail} onChanged={applyDetail} />
+      <QaRunSummary detail={detail} nextCheckAt={nextCheckAt} onChanged={applyDetail} />
       {state.advanceError ? (
         <InlineNotice tone="warning">
           {state.advanceError} Retrying automatically.

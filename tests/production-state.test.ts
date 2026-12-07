@@ -21,6 +21,30 @@ const run = (overrides: Partial<StoredQaRun>) =>
 const base = { budgetUsd: 1, costUsd: 0.01, draftStatus: null, lessonRun: null, setupRun: null };
 
 describe("production stage", () => {
+  it("records the running QA step, so the row can say where the work is", () => {
+    const rendering = run({
+      source: "kyron_mcp",
+      target: "lesson",
+      stage: "video",
+      stageMessage: "Waiting for video generation…",
+      pendingSteps: [{ kind: "video_poll", attempt: 3 }],
+    });
+
+    expect(productionStateFor({ ...base, workspace: workspace(14826), draftStatus: "done", lessonRun: rendering })).toMatchObject({
+      stage: "video",
+      currentStep: { kind: "video_poll", source: "kyron_mcp", target: "lesson", mediaSource: null },
+    });
+    expect(
+      productionStateFor({
+        ...base,
+        workspace: workspace(null),
+        setupRun: run({ source: "workspace_setup", target: "course_setup", pendingSteps: [{ kind: "revise" }] }),
+      }).currentStep,
+    ).toMatchObject({ kind: "revise", target: "course_setup" });
+    // Nothing is running once the check has settled.
+    expect(productionStateFor({ ...base, workspace: workspace(null), setupRun: run({}) }).currentStep).toBeNull();
+  });
+
   it("follows a course from setup to review", () => {
     expect(productionStateFor({ ...base, workspace: workspace(null) })).toMatchObject({
       stage: "setup",

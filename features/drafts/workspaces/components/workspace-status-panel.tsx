@@ -13,8 +13,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { ElapsedTime, TimeAgo } from "@/components/ui/elapsed-time";
+import { WorkLocation } from "@/components/ui/work-location";
 import { summarizeStatusMessage, videoOnlyFailure } from "@/features/drafts/kyron-drafts/build-report";
-import { GENERATING_HINT, generatingElapsedLabel } from "@/features/drafts/kyron-drafts/elapsed";
+import { GENERATING_HINT } from "@/features/drafts/kyron-drafts/elapsed";
 import type { DraftPollingState } from "@/features/drafts/kyron-drafts/types";
 import { DraftStatusBadge } from "@/features/drafts/shared/components/draft-status-badge";
 import { getPollingDraftDisplayStatus } from "@/features/drafts/shared/status";
@@ -23,6 +25,7 @@ import Link from "next/link";
 import { DeleteWorkspaceButton } from "@/features/drafts/workspaces/components/delete-workspace-button";
 import { KyronBuildReport } from "@/features/drafts/workspaces/components/kyron-build-report";
 import type { WorkspaceAutosaveState } from "@/features/drafts/workspaces/hooks/use-workspace-autosave";
+import { draftWorkLocation } from "@/lib/work-location";
 import type { DraftWorkspace } from "@/types/api";
 
 type WorkspaceStatusPanelProps = {
@@ -38,6 +41,8 @@ type WorkspaceStatusPanelProps = {
   ready: boolean;
   submissionBusy: boolean;
   submissionError: string | null;
+  // When the current submit began (ms), for its running clock.
+  submittingSince?: number | null;
   workspace: DraftWorkspace;
 };
 
@@ -53,6 +58,7 @@ export function WorkspaceStatusPanel({
   ready,
   submissionBusy,
   submissionError,
+  submittingSince = null,
   workspace,
 }: WorkspaceStatusPanelProps) {
   if (workspace.kyronDraftId) {
@@ -133,21 +139,27 @@ export function WorkspaceStatusPanel({
           </label>
         ) : null}
 
-        <Button
-          className="w-full font-semibold"
-          disabled={!canSubmit}
-          onClick={onSubmit}
-          type="button"
-        >
+        <div className="grid gap-2">
+          <Button
+            className="w-full font-semibold"
+            disabled={!canSubmit}
+            onClick={onSubmit}
+            type="button"
+          >
+            {submissionBusy ? (
+              <>
+                <LoaderCircle aria-hidden="true" className="animate-spin" />
+                Checking and creating draft…
+                <ElapsedTime className="font-normal opacity-80" since={submittingSince} />
+              </>
+            ) : (
+              "Create course draft"
+            )}
+          </Button>
           {submissionBusy ? (
-            <>
-              <LoaderCircle aria-hidden="true" className="animate-spin" />
-              Checking and creating draft…
-            </>
-          ) : (
-            "Create course draft"
-          )}
-        </Button>
+            <WorkLocation location={draftWorkLocation("submitting")} />
+          ) : null}
+        </div>
 
         {!ready ? (
           <p className="text-xs leading-relaxed text-muted-foreground">
@@ -202,7 +214,7 @@ function SubmittedDraftStatus({
           <p className="max-h-40 overflow-y-auto text-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
             {summarizeStatusMessage(statusMessage(pollingState, workspace))}
           </p>
-          {draft?.status === "started" && pollingState.lastCheckedAt ? (
+          {draft?.status === "started" ? (
             <GeneratingProgress checkedAt={pollingState.lastCheckedAt} startedAt={draft.createdAt} />
           ) : null}
           {draft && pollingState.phase !== "unavailable" && pollingState.phase !== "request_error" ? (
@@ -252,7 +264,10 @@ function SubmittedDraftStatus({
               type="button"
               variant="ghost"
             >
-              <RefreshCw aria-hidden="true" />
+              <RefreshCw
+                aria-hidden="true"
+                className={pollingState.checking ? "animate-spin" : undefined}
+              />
               Check status again
             </Button>
           </div>
@@ -266,9 +281,7 @@ function SubmittedDraftStatus({
           >
             <RefreshCw
               aria-hidden="true"
-              className={
-                pollingState.phase === "checking" ? "animate-spin" : undefined
-              }
+              className={pollingState.checking ? "animate-spin" : undefined}
             />
             Check now
           </Button>
@@ -278,7 +291,7 @@ function SubmittedDraftStatus({
           <p>Draft {workspace.kyronDraftId}</p>
           {pollingState.lastCheckedAt ? (
             <p className="mt-1">
-              Checked {formatTime(pollingState.lastCheckedAt)}
+              Checked <TimeAgo at={pollingState.lastCheckedAt} />
             </p>
           ) : null}
         </div>
@@ -319,16 +332,29 @@ function ReadinessItem({
   );
 }
 
-function GeneratingProgress({ checkedAt, startedAt }: { checkedAt: Date; startedAt: string }) {
-  const elapsed = generatingElapsedLabel(startedAt, checkedAt);
+// The build clock runs from Kyron's start time on its own, so it keeps
+// ticking between status checks.
+function GeneratingProgress({ checkedAt, startedAt }: { checkedAt: Date | null; startedAt: string }) {
+  const hasStart = Number.isFinite(Date.parse(startedAt));
 
   return (
-    <div className="grid gap-1 text-xs text-muted-foreground">
-      {elapsed ? (
-        <p>
-          Started {formatTime(new Date(startedAt))} · {elapsed}
-        </p>
-      ) : null}
+    <div className="grid gap-1.5 text-xs text-muted-foreground">
+      <WorkLocation location={draftWorkLocation("building")} />
+      <p>
+        {hasStart ? (
+          <>
+            Building for <ElapsedTime since={startedAt} />
+          </>
+        ) : (
+          "Building"
+        )}
+        {checkedAt ? (
+          <>
+            {" "}
+            · checked <TimeAgo at={checkedAt} />
+          </>
+        ) : null}
+      </p>
       <p>{GENERATING_HINT}</p>
     </div>
   );
@@ -383,11 +409,4 @@ function statusMessage(
     workspace.statusMessage ||
     "Checking the latest generation status."
   );
-}
-
-function formatTime(value: Date): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(value);
 }

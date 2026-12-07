@@ -1,3 +1,5 @@
+import { LoaderCircle } from "lucide-react";
+
 import { Badge } from "@/components/ui/badge";
 import {
   checkStatusDisplay,
@@ -10,11 +12,17 @@ import type { QaCheckStatus, QaFindingStatus, QaRun, QaRunStage, QaSeverity } fr
 type RunKind = Pick<QaRun, "source" | "target">;
 
 // The run names an escalation: "Not fixed by QA" on a generated Kyron
-// course, "Needs decision" on a pasted lesson or a course setup.
-export function StageBadge({ stage, run }: { stage: QaRunStage; run?: RunKind }) {
+// course, "Needs decision" on a pasted lesson or a course setup. A busy run
+// shows a spinner, so a working run never looks stalled.
+export function StageBadge({ busy = false, stage, run }: { busy?: boolean; stage: QaRunStage; run?: RunKind }) {
   const { label, variant } = stageDisplay(stage, run);
 
-  return <Badge variant={variant}>{label}</Badge>;
+  return (
+    <Badge variant={variant}>
+      {busy ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : null}
+      {label}
+    </Badge>
+  );
 }
 
 export function CheckStatusBadge({ status }: { status: QaCheckStatus }) {

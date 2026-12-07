@@ -15,6 +15,8 @@ import type { QaRunDetailResponse } from "@/types/api";
 // The render side of a generated Kyron course on the QA record: the CPE or
 // Stevens video format, the person's approval and its renders, and how the
 // render went. Nothing here starts a render.
+// The run's live status (clocks, where the work is, the next render check)
+// is in the summary above this panel on the QA record page.
 export function QaRenderPanel({
   detail,
   onChanged,

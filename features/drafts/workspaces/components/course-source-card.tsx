@@ -8,6 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkspaceSourceFiles } from "@/features/drafts/workspaces/components/workspace-source-files";
 import type { CourseSetupGeneratorState } from "@/features/drafts/workspaces/hooks/use-course-setup-generator";
@@ -22,6 +23,7 @@ export function CourseSourceCard({
   onSourceChange,
   hasGeneratedSetup,
   sourceText,
+  startedAt = null,
   workspaceId,
 }: {
   disabled: boolean;
@@ -33,6 +35,8 @@ export function CourseSourceCard({
   onSourceChange: (value: string) => void;
   hasGeneratedSetup: boolean;
   sourceText: string;
+  // When the running generation began (ms), for its clock.
+  startedAt?: number | null;
   workspaceId: string;
 }) {
   const generating = generatorState.phase === "generating";
@@ -107,6 +111,7 @@ export function CourseSourceCard({
               <>
                 <LoaderCircle aria-hidden="true" className="animate-spin" />
                 Generating and checking…
+                <ElapsedTime className="font-normal opacity-80" since={startedAt} />
               </>
             ) : (
               <>

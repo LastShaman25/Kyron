@@ -1,13 +1,14 @@
 import "server-only";
 
 import { canReviewTeamWork } from "@/lib/roles";
+import { LESSON_CHECK_WAITING_MESSAGE, productionJobLocation } from "@/lib/work-location";
 import { getDraftWorkspaceById } from "@/server/drafts/workspaces/repository";
 import type { CurrentUser } from "@/server/identity/current-user";
 import { logEvent } from "@/server/logging/writer";
 import { getLatestWorkspaceRun } from "@/server/qa/repository";
 import { isKyronLessonRun } from "@/server/qa/run-records";
 import type { StoredQaRun } from "@/server/qa/types";
-import type { DraftWorkspace, ProductionJob, ProductionStage } from "@/types/api";
+import type { DraftWorkspace, ProductionJob, ProductionJobStep, ProductionStage } from "@/types/api";
 
 import {
   getDraftBuildState,
@@ -25,7 +26,9 @@ const DEFAULT_COURSE_BUDGET_USD = 1;
 const SCHEDULER_BATCH_SIZE = 10;
 const MAX_JOB_EVENTS = 100;
 
-export type ProductionState = Pick<ProductionJob, "stage" | "stageMessage" | "needs">;
+export type ProductionState = Pick<ProductionJob, "stage" | "stageMessage" | "needs"> & {
+  currentStep: ProductionJobStep | null;
+};
 
 // One job per course. Created when its course setup is first checked, so
 // single drafts and batches both enter the pipeline the same way.
@@ -94,18 +97,27 @@ export async function advanceProductionJobs(limit = SCHEDULER_BATCH_SIZE): Promi
       costUsd,
     };
 
-    if (state.stage === job.stage && state.stageMessage === job.stageMessage) {
+    if (
+      state.stage === job.stage &&
+      state.stageMessage === job.stageMessage &&
+      state.currentStep?.kind === job.currentStep?.kind
+    ) {
       await touchJob(job.id);
       continue;
     }
 
     const now = new Date().toISOString();
+    // Where the work is now, so the row's clock restarts when it moves within
+    // a stage (Kyron's build hands over to QA, a person's turn to a re-check).
+    const place = productionJobLocation(next)?.place ?? null;
 
     await saveJob(
       {
         ...next,
         updatedAt: now,
-        events: [...job.events, { at: now, stage: state.stage, message: state.stageMessage }].slice(-MAX_JOB_EVENTS),
+        events: [...job.events, { at: now, stage: state.stage, message: state.stageMessage, place }].slice(
+          -MAX_JOB_EVENTS,
+        ),
       },
       state.stage !== "ready",
     );
@@ -221,7 +233,7 @@ function setupState(run: StoredQaRun | null): ProductionState {
   }
 
   if (run.pendingSteps.length > 0) {
-    return state("setup", "Checking and fixing the course setup.");
+    return state("setup", "Checking and fixing the course setup.", [], stepOf(run));
   }
 
   switch (run.stage) {
@@ -239,13 +251,13 @@ function setupState(run: StoredQaRun | null): ProductionState {
 
 function lessonState(run: StoredQaRun | null): ProductionState {
   if (!run) {
-    return state("generating", "Waiting for the lesson check to start.");
+    return state("generating", LESSON_CHECK_WAITING_MESSAGE);
   }
 
   if (run.pendingSteps.length > 0) {
     return run.stage === "video" || run.stage === "media_check"
-      ? state("video", run.stageMessage)
-      : state("lesson_qa", run.stageMessage);
+      ? state("video", run.stageMessage, [], stepOf(run))
+      : state("lesson_qa", run.stageMessage, [], stepOf(run));
   }
 
   // A generated Kyron course waits on no human checks or decisions: QA fixes
@@ -289,8 +301,22 @@ function lessonState(run: StoredQaRun | null): ProductionState {
   }
 }
 
-function state(stage: ProductionStage, stageMessage: string, needs: string[] = []): ProductionState {
-  return { stage, stageMessage, needs };
+function state(
+  stage: ProductionStage,
+  stageMessage: string,
+  needs: string[] = [],
+  currentStep: ProductionJobStep | null = null,
+): ProductionState {
+  return { stage, stageMessage, needs, currentStep };
+}
+
+// The step a working run is on, with what its wording depends on.
+function stepOf(run: StoredQaRun): ProductionJobStep | null {
+  const head = run.pendingSteps[0];
+
+  return head
+    ? { kind: head.kind, source: run.source, target: run.target, mediaSource: run.media?.source ?? null }
+    : null;
 }
 
 function courseBudgetUsd(): number {

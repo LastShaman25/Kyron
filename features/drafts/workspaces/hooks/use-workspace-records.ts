@@ -14,6 +14,8 @@ import type {
   DraftLoadMode,
   DraftRecord,
 } from "@/features/drafts/workspaces/types";
+import { shouldRefreshOnReturn } from "@/features/shared/live/page-visible";
+import { useOnPageVisible } from "@/features/shared/live/use-live";
 import type { PaginationMeta } from "@/types/api";
 
 const EMPTY_PAGINATION: PaginationMeta = {
@@ -25,6 +27,8 @@ const EMPTY_PAGINATION: PaginationMeta = {
 
 export function useWorkspaceRecords() {
   const refreshControllerRef = useRef<AbortController | null>(null);
+  // When the last load finished, so quick tab switches don't each resync.
+  const lastSyncAtRef = useRef<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -62,6 +66,7 @@ export function useWorkspaceRecords() {
         }
       } finally {
         if (!controller.signal.aborted) {
+          lastSyncAtRef.current = Date.now();
           setLoading(false);
         }
       }
@@ -97,6 +102,7 @@ export function useWorkspaceRecords() {
     } finally {
       if (refreshControllerRef.current === controller) {
         refreshControllerRef.current = null;
+        lastSyncAtRef.current = Date.now();
         setLoading(false);
       }
     }
@@ -117,6 +123,20 @@ export function useWorkspaceRecords() {
 
     return () => window.clearTimeout(timer);
   }, [hasGeneratingDrafts, loading, synchronizeRecords]);
+
+  // Back on the tab while a draft builds: catch up at once instead of
+  // waiting out the timer (which starts again after this sync).
+  useOnPageVisible(() => {
+    if (
+      loading ||
+      loadingMore ||
+      !shouldRefreshOnReturn(lastSyncAtRef.current, Date.now())
+    ) {
+      return;
+    }
+
+    void synchronizeRecords("sync-generating");
+  }, hasGeneratingDrafts);
 
   useEffect(
     () => () => {

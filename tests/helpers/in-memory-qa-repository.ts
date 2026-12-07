@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { stampActivity } from "@/server/qa/activity";
 import type {
   ContentVersionFilter,
   NewContentVersion,
@@ -34,7 +35,8 @@ export function createInMemoryQaRepository() {
       return null;
     }
 
-    const updated = { ...next, updatedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const updated = stampActivity(current, { ...next, updatedAt: now }, now);
     runs.set(id, clone(updated));
 
     return updated;
@@ -95,7 +97,8 @@ export function createInMemoryQaRepository() {
         snapshots.set(id, clone({ ...snapshot, reviewUnavailable: true as const }));
       }
     },
-    async saveRun(run: StoredQaRun) {
+    async saveRun(saved: StoredQaRun) {
+      const run = stampActivity(null, saved, saved.createdAt);
       runs.set(run.id, clone(run));
       return run;
     },

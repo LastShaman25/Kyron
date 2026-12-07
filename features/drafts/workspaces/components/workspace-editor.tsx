@@ -63,12 +63,16 @@ export function WorkspaceEditor({
   // The lesson check, from the quality checks panel, for the step bar
   // (undefined until the panel has loaded the checks).
   const [lessonRun, setLessonRun] = useState<StepLessonRun | null | undefined>(undefined);
+  // The setup check still working after the plan was drafted.
+  const [setupChecking, setSetupChecking] = useState(false);
   const [includeInCalibration, setIncludeInCalibration] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [regenerationDialog, setRegenerationDialog] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submissionBusy, setSubmissionBusy] = useState(false);
+  // When the submit in flight began, for the status panel's clock.
+  const [submittingSince, setSubmittingSince] = useState<number | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [qaBlocked, setQaBlocked] = useState(false);
   const [qaRefreshKey, setQaRefreshKey] = useState(0);
@@ -320,6 +324,7 @@ export function WorkspaceEditor({
     submissionControllerRef.current = controller;
     setFieldErrors({});
     setSubmissionBusy(true);
+    setSubmittingSince(Date.now());
     setSubmissionError(null);
     setQaBlocked(false);
 
@@ -354,6 +359,7 @@ export function WorkspaceEditor({
       if (submissionControllerRef.current === controller) {
         submissionControllerRef.current = null;
         setSubmissionBusy(false);
+        setSubmittingSince(null);
       }
     }
   }
@@ -368,6 +374,7 @@ export function WorkspaceEditor({
 
   const locked = Boolean(workspace.kyronDraftId) || submissionBusy;
   const ready = hasRequiredCourseSetup(workspace);
+  const planDrafting = generator.state.phase === "generating";
 
   return (
     <div className="mx-auto grid max-w-6xl gap-7">
@@ -405,7 +412,12 @@ export function WorkspaceEditor({
       />
 
       <CourseStepBar
-        steps={courseSteps({ draftStatus: polling.state.draft?.status ?? null, lessonRun, workspace })}
+        steps={courseSteps({
+          activity: { planDrafting, setupChecking, submitting: submissionBusy },
+          draftStatus: polling.state.draft?.status ?? null,
+          lessonRun,
+          workspace,
+        })}
       />
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_316px]">
@@ -420,6 +432,7 @@ export function WorkspaceEditor({
               onGenerate={handleGenerateRequest}
               onSourceChange={handleSourceChange}
               sourceText={workspace.sourceText}
+              startedAt={generator.state.startedAt}
               workspaceId={workspace.id}
             />
           ) : (
@@ -436,6 +449,7 @@ export function WorkspaceEditor({
               needsPlan={!workspace.courseSetupCalibration && !locked}
               onDraft={handleGenerateRequest}
               onEditPrompt={() => togglePromptEditor(true)}
+              startedAt={generator.state.startedAt}
             />
           ) : null}
           <WorkspaceForm
@@ -456,6 +470,7 @@ export function WorkspaceEditor({
             onApplyBusyChange={handleApplyBusyChange}
             onCheckDraft={polling.checkNow}
             onLessonRunChange={setLessonRun}
+            onSetupCheckingChange={setSetupChecking}
             onQaSetupValues={handleQaSetupValues}
             onSetupSettled={refreshAfterQa}
             refreshKey={qaRefreshKey}
@@ -478,6 +493,7 @@ export function WorkspaceEditor({
           ready={ready}
           submissionBusy={submissionBusy}
           submissionError={submissionError}
+          submittingSince={submittingSince}
           workspace={workspace}
         />
       </div>

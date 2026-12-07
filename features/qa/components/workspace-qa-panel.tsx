@@ -16,6 +16,7 @@ import {
   submitWorkspaceLessonContent,
 } from "@/features/qa/api";
 import { SeverityBadge, StageBadge } from "@/features/qa/components/qa-badges";
+import { QaLiveStatus } from "@/features/qa/components/qa-live-status";
 import { canApplySuggestion, findingOutcome } from "@/features/qa/finding-outcome";
 import { useWorkspaceQa } from "@/features/qa/hooks/use-workspace-qa";
 import { ACTIVE_STAGES, messageFromError } from "@/features/qa/labels";
@@ -40,6 +41,7 @@ export function WorkspaceQaPanel({
   onCheckDraft,
   onLessonRunChange,
   onQaSetupValues,
+  onSetupCheckingChange,
   onSetupSettled,
   refreshKey,
   workspace,
@@ -61,12 +63,14 @@ export function WorkspaceQaPanel({
   // The values the QA agent last wrote to the setup, so the plan can tell
   // its fixes from a person's edits.
   onQaSetupValues?: (values: QaSetupValues) => void;
+  // Whether the setup check still has work queued, for the course steps.
+  onSetupCheckingChange?: (checking: boolean) => void;
   onSetupSettled: () => void;
   refreshKey: number;
   workspace: DraftWorkspace;
 }) {
   const [waitKey, setWaitKey] = useState(0);
-  const { applyQa, state } = useWorkspaceQa(workspace.id, { onSetupSettled, refreshKey: refreshKey + waitKey });
+  const { applyQa, nextCheckAt, state } = useWorkspaceQa(workspace.id, { onSetupSettled, refreshKey: refreshKey + waitKey });
   const setupVersions = state.status === "ready" ? state.qa.setup?.versions : undefined;
   const lessonRunMissing = state.status === "ready" && !state.qa.lesson;
   const reportQaSetupValues = useEffectEvent((versions: NonNullable<typeof setupVersions>) => {
@@ -75,12 +79,18 @@ export function WorkspaceQaPanel({
   const checkDraft = useEffectEvent(() => onCheckDraft?.());
   const lessonRun = state.status === "ready" ? (state.qa.lesson?.run ?? null) : undefined;
   const reportLessonRun = useEffectEvent((run: StepLessonRun | null) => onLessonRunChange?.(run));
+  const setupChecking = state.status === "ready" && (state.qa.setup?.pendingStepCount ?? 0) > 0;
+  const reportSetupChecking = useEffectEvent((checking: boolean) => onSetupCheckingChange?.(checking));
 
   useEffect(() => {
     if (lessonRun !== undefined) {
       reportLessonRun(lessonRun);
     }
   }, [lessonRun]);
+
+  useEffect(() => {
+    reportSetupChecking(setupChecking);
+  }, [setupChecking]);
 
   useEffect(() => {
     if (setupVersions) {
@@ -139,12 +149,18 @@ export function WorkspaceQaPanel({
               applyBlocked={applyBlocked}
               beforeApply={beforeApply}
               detail={state.qa.setup}
+              nextCheckAt={nextCheckAt.setup}
               onApplyBusyChange={onApplyBusyChange}
               onChanged={applyQa}
               workspace={workspace}
             />
             {workspace.kyronDraftId ? (
-              <LessonCheckSection detail={state.qa.lesson} onChanged={applyQa} workspace={workspace} />
+              <LessonCheckSection
+                detail={state.qa.lesson}
+                nextCheckAt={nextCheckAt.lesson}
+                onChanged={applyQa}
+                workspace={workspace}
+              />
             ) : null}
           </>
         ) : null}
@@ -157,6 +173,7 @@ function SetupCheckSection({
   applyBlocked,
   beforeApply,
   detail,
+  nextCheckAt,
   onApplyBusyChange,
   onChanged,
   workspace,
@@ -164,6 +181,7 @@ function SetupCheckSection({
   applyBlocked: boolean;
   beforeApply?: () => Promise<unknown>;
   detail: QaRunDetailResponse | null;
+  nextCheckAt: number | null;
   onApplyBusyChange?: (busy: boolean) => void;
   onChanged: (qa: QaWorkspaceQaResponse) => void;
   workspace: DraftWorkspace;
@@ -222,6 +240,7 @@ function SetupCheckSection({
               : undefined
           }
           detail={detail}
+          nextCheckAt={nextCheckAt}
         />
       ) : (
         <p className="text-sm text-muted-foreground">
@@ -250,10 +269,12 @@ function SetupCheckSection({
 
 function LessonCheckSection({
   detail,
+  nextCheckAt,
   onChanged,
   workspace,
 }: {
   detail: QaRunDetailResponse | null;
+  nextCheckAt: number | null;
   onChanged: (qa: QaWorkspaceQaResponse) => void;
   workspace: DraftWorkspace;
 }) {
@@ -264,7 +285,7 @@ function LessonCheckSection({
     <section aria-label="Generated lesson check" className="grid gap-2 border-t border-border/80 pt-4">
       <SectionHeading detail={detail} title="Generated lesson" />
       {detail ? (
-        <RunSummary detail={detail} />
+        <RunSummary detail={detail} nextCheckAt={nextCheckAt} />
       ) : (
         <p className="text-sm text-muted-foreground">
           Starts automatically when Kyron finishes generating this draft.
@@ -397,19 +418,32 @@ function SectionHeading({ detail, title }: { detail: QaRunDetailResponse | null;
   );
 }
 
-function RunSummary({ apply, detail }: { apply?: ApplyControls; detail: QaRunDetailResponse }) {
+function RunSummary({
+  apply,
+  detail,
+  nextCheckAt,
+}: {
+  apply?: ApplyControls;
+  detail: QaRunDetailResponse;
+  nextCheckAt: number | null;
+}) {
+  const active = isActive(detail);
   const findings = [...detail.run.findings]
     .sort((left, right) => severityRank(left) - severityRank(right))
     .slice(0, MAX_LISTED_FINDINGS);
 
   return (
     <div className="grid gap-2 text-sm">
-      <p className="flex items-start gap-2 text-muted-foreground">
-        {isActive(detail) ? (
-          <LoaderCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0 animate-spin" />
-        ) : null}
-        {detail.run.stageMessage}
-      </p>
+      {/* Running: the live step, its clocks and where it runs. Otherwise the
+          final message, and "Your turn" when QA waits for the person. */}
+      {active ? (
+        <QaLiveStatus active className="text-muted-foreground" nextCheckAt={nextCheckAt} run={detail.run} />
+      ) : (
+        <>
+          <p className="text-muted-foreground">{detail.run.stageMessage}</p>
+          <QaLiveStatus active={false} nextCheckAt={null} run={detail.run} />
+        </>
+      )}
       {findings.length > 0 ? (
         <ul className="grid gap-1.5">
           {findings.map((finding) => (

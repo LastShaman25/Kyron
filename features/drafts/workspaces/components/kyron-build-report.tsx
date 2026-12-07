@@ -4,6 +4,7 @@ import { ExternalLink, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { TimeAgo } from "@/components/ui/elapsed-time";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { describeFailure, studioActivityUrl, videoOnlyFailure } from "@/features/drafts/kyron-drafts/build-report";
 import { reviewKyronTemplate } from "@/features/drafts/workspaces/api";
@@ -78,7 +79,7 @@ export function KyronBuildReport({
         ) : null}
         {check ? (
           <p className="text-xs">
-            Checked {new Date(check.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.
+            Checked <TimeAgo at={check.checkedAt} />
           </p>
         ) : null}
       </div>

@@ -949,6 +949,20 @@ export type QaLesson = {
   latestRunId: string | null;
 };
 
+// The kinds of work a QA run does, one step at a time. The page uses the
+// current one to say where the work is (Course Studio or Kyron).
+export type QaStepKind =
+  | "snapshot"
+  | "check"
+  | "decide"
+  | "revise"
+  | "verify"
+  | "recheck"
+  | "video_request"
+  | "video_poll"
+  | "media_check"
+  | "finalize";
+
 export type QaRunStage =
   | "queued"
   | "snapshot"
@@ -1119,6 +1133,13 @@ export type QaRun = {
   videoFormat?: QaVideoFormatResult | null;
   // Video renders requested for this run so far.
   videoRequests?: number;
+  // When the stage or its message last changed: the start of the current step.
+  // A render keeps one message across its checks, so this is when it began.
+  stageSince?: string;
+  // When the run last went from idle to having work queued; null when idle.
+  busySince?: string | null;
+  // The step at the head of the queue, or null when nothing is queued.
+  currentStep?: QaStepKind | null;
 };
 
 export type QaVideoFormatResult = {
@@ -1171,6 +1192,12 @@ export type QaRunSummary = Pick<
   title: string;
   blockingFindings: number;
   totalFindings: number;
+  // The step at the head of the queue, or null when nothing is queued.
+  currentStep: QaStepKind | null;
+  // When the current step or message began, for the row's running clock.
+  stageSince: string;
+  // Where the video being checked came from, for the row's wording.
+  media: Pick<QaMediaCheck, "source"> | null;
 };
 
 export type QaRunListResponse = {
@@ -1376,6 +1403,15 @@ export type ProductionStage =
   | "ready"
   | "blocked";
 
+// The QA step a production job's course is on, so its row can say where the
+// work happens (asking Kyron to render, Kyron rendering, checking narration).
+export type ProductionJobStep = {
+  kind: QaStepKind;
+  source: QaContentSourceKind;
+  target: QaRunTarget;
+  mediaSource: QaMediaCheck["source"] | null;
+};
+
 export type ProductionJob = {
   id: string;
   workspaceId: string;
@@ -1385,12 +1421,15 @@ export type ProductionJob = {
   stageMessage: string;
   // What a person still has to do; empty while the pipeline works alone.
   needs: string[];
+  // The running QA step, or null when no check is working. Older jobs lack it.
+  currentStep?: ProductionJobStep | null;
   kyronDraftId: number | null;
   setupRunId: string | null;
   lessonRunId: string | null;
   costUsd: number;
   budgetUsd: number;
-  events: Array<{ at: string; stage: ProductionStage; message: string }>;
+  // place: where the work was when the event happened (older events lack it).
+  events: Array<{ at: string; stage: ProductionStage; message: string; place?: "kyron" | "studio" | "person" | null }>;
   createdAt: string;
   updatedAt: string;
 };

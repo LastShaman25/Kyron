@@ -16,6 +16,7 @@ import { DraftApiError } from "@/features/drafts/shared/api-response";
 import type { Draft } from "@/types/api";
 
 const INITIAL_STATE: DraftPollingState = {
+  checking: false,
   draft: null,
   errorMessage: null,
   lastCheckedAt: null,
@@ -59,6 +60,7 @@ export function useDraftPolling(draftId: number | null) {
       requestController = new AbortController();
       setState((current) => ({
         ...current,
+        checking: true,
         errorMessage: null,
         phase: current.draft ? current.phase : "checking",
       }));
@@ -73,6 +75,7 @@ export function useDraftPolling(draftId: number | null) {
         consecutiveFailures = 0;
         const nextState = stateFromDraft(draft);
         setState({
+          checking: false,
           draft,
           errorMessage: null,
           lastCheckedAt: new Date(),
@@ -98,6 +101,7 @@ export function useDraftPolling(draftId: number | null) {
           const delay = getPollingDelay(consecutiveFailures);
           setState((current) => ({
             ...current,
+            checking: false,
             errorMessage: `Temporary connection issue. Trying again in about ${Math.round(delay / 1_000)} seconds.`,
             lastCheckedAt: new Date(),
             phase: "generating",
@@ -106,6 +110,7 @@ export function useDraftPolling(draftId: number | null) {
         } else {
           setState((current) => ({
             ...current,
+            checking: false,
             errorMessage: nextError.message,
             lastCheckedAt: new Date(),
             phase: nextError.phase,
