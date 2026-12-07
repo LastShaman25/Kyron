@@ -19,7 +19,7 @@ export type RenderStatus = {
 };
 
 const FORMAT_PAGES =
-  "the template's background page is behind every scene, with an opening page before the Introduction and a closing page after the Conclusion";
+  "the template's background page is behind every scene, with an opening page at the start of the course and a closing page at its end";
 
 // What this check did with the CPE or Stevens video format; null when the run
 // did not read a generated Kyron course.
@@ -32,10 +32,22 @@ export function videoFormatSummary(run: Pick<QaRun, "videoFormat" | "renderAppro
 
   const label = VIDEO_FORMAT_LABELS[result.format] ?? result.format;
 
+  // The message says where each page is and what this check did with it;
+  // runs from before it was kept say it in general.
   if (result.status === "applied" || result.status === "already_applied") {
     return {
       tone: "success",
-      text: `${label} video format ${result.status === "applied" ? "applied" : "already in the course"}: ${FORMAT_PAGES}.`,
+      text: `${label} video format ${result.status === "applied" ? "applied" : "already in the course"}: ${result.message ?? FORMAT_PAGES}.`,
+      canRetry: false,
+    };
+  }
+
+  // The background is in, but the course has no activity with a lecture
+  // video to hold a page: running QA again does not change that.
+  if (result.status === "incomplete") {
+    return {
+      tone: "warning",
+      text: `The ${label} video format is only partly in the course: ${result.message ?? "the course has no lecture video to hold the opening and closing pages"}.`,
       canRetry: false,
     };
   }

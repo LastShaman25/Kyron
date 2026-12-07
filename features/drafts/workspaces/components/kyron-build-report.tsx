@@ -4,7 +4,6 @@ import { ExternalLink, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { TimeAgo } from "@/components/ui/elapsed-time";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { describeFailure, studioActivityUrl, videoOnlyFailure } from "@/features/drafts/kyron-drafts/build-report";
 import { reviewKyronTemplate } from "@/features/drafts/workspaces/api";
@@ -76,11 +75,6 @@ export function KyronBuildReport({
         {failed.length > MAX_LISTED ? <p>{failed.length - MAX_LISTED} more in Kyron Studio.</p> : null}
         {videosOnly || generation.stalled ? (
           <ReviewTemplateButton onStarted={onReviewStarted} workspaceId={workspaceId} />
-        ) : null}
-        {check ? (
-          <p className="text-xs">
-            Checked <TimeAgo at={check.checkedAt} />
-          </p>
         ) : null}
       </div>
     </InlineNotice>

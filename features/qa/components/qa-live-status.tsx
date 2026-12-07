@@ -2,7 +2,7 @@
 
 import { LoaderCircle } from "lucide-react";
 
-import { ElapsedTime, TimeAgo, TimeUntil } from "@/components/ui/elapsed-time";
+import { ElapsedTime, TimeUntil } from "@/components/ui/elapsed-time";
 import { WorkLocation } from "@/components/ui/work-location";
 import { ACTIVE_STAGES } from "@/features/qa/labels";
 import { cn } from "@/lib/utils";
@@ -11,7 +11,7 @@ import type { QaRun } from "@/types/api";
 
 // What a QA run is doing right now, kept live: the step with how long it has
 // taken, where it is happening, how long QA has been busy and, while Kyron
-// renders, when QA last checked and checks next. A run that waits for a
+// renders, when QA checks it next. A run that waits for a
 // person shows only "Your turn"; a finished one shows nothing. The clocks are
 // timers, so this may sit inside a status notice without being read out every
 // second.
@@ -49,14 +49,9 @@ export function QaLiveStatus({
       <WorkLocation location={location?.place === "person" ? null : location} />
       <p className="text-xs text-muted-foreground">
         QA running for <ElapsedTime since={run.busySince ?? run.createdAt} />
-        {renderCheck ? (
+        {renderCheck && nextCheckAt !== null ? (
           <>
-            {" · "}Checked Kyron <TimeAgo at={run.updatedAt} />
-            {nextCheckAt !== null ? (
-              <>
-                {" · "}next check <TimeUntil at={nextCheckAt} />
-              </>
-            ) : null}
+            {" · "}next check of Kyron <TimeUntil at={nextCheckAt} />
           </>
         ) : null}
       </p>

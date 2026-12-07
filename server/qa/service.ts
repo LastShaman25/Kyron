@@ -76,7 +76,7 @@ const MEDIA_EXTENSIONS = /\.(mp4|m4a|mp3|mpeg|mpga|wav|webm|ogg|flac)$/i;
 const DEFAULT_DOMAIN: QaDomain = "cpe";
 const BLOCKING_STAGES = new Set(["changes_proposed", "escalated", "blocked", "error"]);
 // Format results that mean this check's template is in the course.
-const FORMAT_IN_COURSE: ReadonlySet<QaVideoFormatResult["status"]> = new Set(["applied", "already_applied"]);
+const FORMAT_IN_COURSE: ReadonlySet<QaVideoFormatResult["status"]> = new Set(["applied", "already_applied", "incomplete"]);
 const RUN_VERSION_HISTORY = 20;
 // How long a generation or submission request keeps driving QA itself before
 // leaving the rest to the worker or an open page.

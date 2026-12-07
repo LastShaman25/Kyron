@@ -19,7 +19,6 @@ const INITIAL_STATE: DraftPollingState = {
   checking: false,
   draft: null,
   errorMessage: null,
-  lastCheckedAt: null,
   phase: "idle",
 };
 
@@ -78,7 +77,6 @@ export function useDraftPolling(draftId: number | null) {
           checking: false,
           draft,
           errorMessage: null,
-          lastCheckedAt: new Date(),
           phase: nextState,
         });
 
@@ -93,18 +91,16 @@ export function useDraftPolling(draftId: number | null) {
         const nextError = pollingError(error);
         consecutiveFailures += 1;
 
-        if (
-          nextError.phase === "request_error" &&
-          nextError.retryable &&
-          consecutiveFailures < MAX_CONSECUTIVE_POLLING_FAILURES
-        ) {
+        // The status keeps reporting itself: a connection problem is tried
+        // again, less often once it lasts, and never needs a click.
+        if (nextError.phase === "request_error" && nextError.retryable) {
           const delay = getPollingDelay(consecutiveFailures);
+          const lasting = consecutiveFailures >= MAX_CONSECUTIVE_POLLING_FAILURES;
           setState((current) => ({
             ...current,
             checking: false,
-            errorMessage: `Temporary connection issue. Trying again in about ${Math.round(delay / 1_000)} seconds.`,
-            lastCheckedAt: new Date(),
-            phase: "generating",
+            errorMessage: `${lasting ? sentence(nextError.message) : "Temporary connection issue."} Trying again in about ${Math.round(delay / 1_000)} seconds.`,
+            phase: lasting ? "request_error" : "generating",
           }));
           schedule(delay);
         } else {
@@ -112,7 +108,6 @@ export function useDraftPolling(draftId: number | null) {
             ...current,
             checking: false,
             errorMessage: nextError.message,
-            lastCheckedAt: new Date(),
             phase: nextError.phase,
           }));
         }
@@ -184,4 +179,10 @@ function pollingError(error: unknown): {
     retryable:
       error instanceof DraftApiError ? error.retryable : true,
   };
+}
+
+function sentence(text: string): string {
+  const trimmed = text.trim();
+
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }

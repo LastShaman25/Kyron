@@ -7,6 +7,7 @@ import {
 import { getKyronLessonCollection } from "@/server/kyron/client";
 import { mapCourseReview } from "@/server/kyron-content/course-review";
 import { hasKyronWriteAccess } from "@/server/kyron-mcp/service";
+import { repairFormatPagesForRender } from "@/server/video-formats/setup";
 import type { DraftWorkspace, QaContentSourceKind, QaKyronBlock, QaLesson } from "@/types/api";
 
 import {
@@ -27,6 +28,7 @@ import {
   writeKyronField,
   type KyronRenderMemory,
 } from "./kyron-lesson";
+import { renderBlockers } from "./scene-layouts";
 import type { LessonPacket, VideoPollState } from "./types";
 import { loadWorkspaceReferences } from "./workspace-references";
 
@@ -67,6 +69,13 @@ export type LessonContentSource = {
   readField(lesson: QaLesson, activityId: string, fieldPath: string): Promise<string | null>;
   writeField(lesson: QaLesson, activityId: string, fieldPath: string, value: string): Promise<void>;
   requestVideo(lesson: QaLesson): Promise<string>;
+  // Kyron, just before a render is requested: first repairs the template's
+  // pages (what it did goes on the run at once, since Kyron changed), then
+  // lists what would make Kyron fail to render (a scene in a layout the
+  // lesson's theme cannot draw). Each throws when Kyron could not be read or
+  // written, so the step tries again.
+  repairBeforeRender?(lesson: QaLesson): Promise<Array<{ level: "info" | "warn"; message: string }>>;
+  renderBlockers?(lesson: QaLesson): Promise<string[]>;
   // Read just before a render is requested: the state its first check starts from.
   readVideoBaseline?(lesson: QaLesson): Promise<VideoPollState>;
   getVideoStatus(
@@ -237,6 +246,15 @@ function kyronSource({
       }
 
       return requestKyronRender(requireDraftId(lesson));
+    },
+    // Without write permission nothing is repaired; the check still runs.
+    repairBeforeRender: async (lesson) => (writeBlockedBy ? [] : repairFormatPagesForRender(lesson)),
+    async renderBlockers(lesson) {
+      // Read directly rather than through readLesson, whose "Kyron is still
+      // working" error would stop the run instead of trying again.
+      const review = mapCourseReview(await readKyronLessonRecords(requireDraftId(lesson)));
+
+      return renderBlockers(review, { qaMayRepair: writeBlockedBy === null });
     },
     readVideoBaseline: async (lesson) => ({ staleFailures: (await readKyronFailedVideos(requireDraftId(lesson))).map(String) }),
     async getVideoStatus(lesson, _jobId, pollState, options) {

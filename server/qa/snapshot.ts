@@ -218,9 +218,15 @@ export function hashPacket(packet: LessonPacket): string {
 // content or scenes changed. Keys are sorted, so the same review always gives
 // the same fingerprint, however it was stored.
 export function reviewFingerprint(review: KyronCourseReview): string {
+  // The theme's layouts are read with the course but are no part of it: a
+  // review kept before they were read must keep its fingerprint.
+  const course: Partial<KyronCourseReview> & Pick<KyronCourseReview, "activities"> = { ...review };
+
+  delete course.themeLayouts;
+
   const content = {
-    ...review,
-    activities: review.activities.map((activity) => ({
+    ...course,
+    activities: course.activities.map((activity) => ({
       ...activity,
       scenes: activity.scenes.map((scene) => {
         const settled: Partial<KyronReviewScene> = { ...scene };

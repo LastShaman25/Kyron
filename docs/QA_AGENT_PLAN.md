@@ -234,9 +234,20 @@ README). The app is the only caller; models never get tools.
   generated course, the app uploads the format's pages and sets the lesson's
   `custom_background` theme with the template page as the background of every
   scene (`image_signed_id`; Kyron's own logo off), then adds an opening page
-  before the Introduction and a closing page after the Conclusion
-  (`full_bleed_image` scenes with the avatar hidden). QA skips those two
-  scenes. It is not applied once videos were rendered.
+  at the start of the Introduction (or the first lecture, when the course has
+  none) and a closing page at the end of the Conclusion (or the last lecture).
+  The pages are `image_full` scenes with the avatar hidden: the
+  custom-background theme draws only `text_left`, `text_center`,
+  `text_bottom`, `image_left` and `image_full`, and a scene in any other
+  layout (the pages were `full_bleed_image` until Dec 7, 2026) makes Kyron
+  fail the whole activity's video. Every check repairs pages already there to
+  that setup and adds missing ones; the background is not changed once videos
+  were rendered (that re-renders every video). Just before a render, QA
+  repairs the pages again (adding nothing) and sends no render while any
+  scene is in a layout the theme cannot draw. QA's content checks skip the
+  two pages, but "Scenes are set up correctly" checks them and every scene's
+  layout against the theme's layouts, read from Kyron with the course
+  (`list_scene_layout_previews`, names only).
 - **Protected**: answer keys and lesson settings (`lesson.title`, `audience`,
   `objective`) are marked as high-impact on each change and applied
   automatically like other fixes (since Nov 4, 2026).

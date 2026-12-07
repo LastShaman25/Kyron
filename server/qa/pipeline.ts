@@ -896,6 +896,23 @@ async function videoRequestStep(
     return blocked(`${overBudget} No render was requested, because the video could not be checked afterwards.`);
   }
 
+  // Kyron fails a whole video for a scene in a layout its theme cannot draw
+  // (the template's pages once were): the pages are repaired first, and a
+  // render that would fail is not sent. A Kyron hiccup is tried again. What
+  // the repair did is noted at once: Kyron changed, whatever happens next.
+  const notes = source.repairBeforeRender ? await source.repairBeforeRender(lesson) : [];
+
+  if (notes.length > 0) {
+    await updateRun(run.id, (current) => notes.reduce((state, note) => appendEvent(state, note.level, note.message), current));
+  }
+
+  const blockers = source.renderBlockers ? await source.renderBlockers(lesson) : [];
+
+  if (blockers.length > 0) {
+    return blocked(`No render was requested. ${blockers.join(" ")}`);
+  }
+
+  // Read after the repair, so the render's first check starts from it.
   const baseline = await readVideoBaseline(source, lesson);
   // The baseline is saved with the marker, so an interrupted request keeps it.
   const marked = await updateRun(run.id, (current) => ({
@@ -1158,9 +1175,12 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
     const resuming = Boolean(run.videoRequestStartedAt);
     const unmark = (current: StoredQaRun): StoredQaRun =>
       resuming ? current : { ...current, videoRequestStartedAt: null };
-    const failure = resuming ? "failed while picking up the earlier render request" : "failed before anything was sent to Kyron";
+    const failure = resuming ? "failed while picking up the earlier render request" : "failed before the render was requested";
+    // Nothing was requested, so a Kyron hiccup is tried as often as a render
+    // check is: the reads and repairs before a render are many calls.
+    const tries = !resuming && isTransientKyronError(original) ? MAX_POLL_HICCUPS : MAX_STEP_FAILURES;
 
-    if (run.stepFailures + 1 < MAX_STEP_FAILURES) {
+    if (run.stepFailures + 1 < tries) {
       return {
         next: "retry",
         waitMs: isTransientKyronError(original) ? videoPollIntervalMs() : stepRetryWaitMs(),

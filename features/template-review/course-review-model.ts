@@ -89,8 +89,8 @@ export function videoFormatLine(review: KyronCourseReview, videoFormat: QaVideoF
   const pages = review.activities.flatMap((activity) => activity.scenes.map((scene) => scene.formatPage));
   const parts: Array<[boolean, string]> = [
     [hasCustomBackground(review), "background page behind every scene"],
-    [pages.includes("opening"), "opening page before the Introduction"],
-    [pages.includes("closing"), "closing page after the Conclusion"],
+    [pages.includes("opening"), "opening page at the start of the course"],
+    [pages.includes("closing"), "closing page at the end of the course"],
   ];
   const present = parts.filter(([found]) => found).map(([, text]) => text);
   const missing = parts.filter(([found]) => !found).map(([, text]) => text);
@@ -108,7 +108,8 @@ export function videoFormatLine(review: KyronCourseReview, videoFormat: QaVideoF
 // The server serves it on the same format result.
 export function showsFormatBackground(review: KyronCourseReview, videoFormat: QaVideoFormatResult | null): boolean {
   return (
-    (videoFormat?.status === "applied" || videoFormat?.status === "already_applied") && hasCustomBackground(review)
+    (videoFormat?.status === "applied" || videoFormat?.status === "already_applied" || videoFormat?.status === "incomplete") &&
+    hasCustomBackground(review)
   );
 }
 

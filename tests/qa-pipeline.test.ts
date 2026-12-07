@@ -1418,7 +1418,106 @@ describe("generated-lesson QA", () => {
     expect(kyron.renders()).toBe(1);
     expect(finished.videoRequests).toBe(1);
     expect(finished.media).toMatchObject({ status: "checked" });
-    expect(finished.events.some((event) => event.message.includes("before anything was sent to Kyron"))).toBe(true);
+    expect(finished.events.some((event) => event.message.includes("before the render was requested"))).toBe(true);
+  });
+
+  it("holds a render Kyron would fail, sending nothing, and keeps the note of what it repaired", async () => {
+    const kyron = fakeKyronSource(fixedPacket(), { video: true });
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    const blocker = `Scene 2 (Overview) in "Introduction" uses the layout "Picture and text", which this course's theme cannot draw, so Kyron would fail to render that video.`;
+    const repaired = `Before rendering, QA repaired the template's closing page in "Conclusion" (Full Image layout, with its picture).`;
+    const source = mocks.kyronSource as LessonContentSource;
+
+    await runToCompletion(run.id);
+    await approveRender(run.id, user);
+    source.repairBeforeRender = async () => [{ level: "info", message: repaired }];
+    source.renderBlockers = async () => [blocker];
+
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.attempts()).toBe(0);
+    expect(finished.stage).toBe("blocked");
+    expect(finished.stageMessage).toBe(`No render was requested. ${blocker}`);
+    expect(finished.videoRequests ?? 0).toBe(0);
+    expect(finished.videoRequestStartedAt ?? null).toBeNull();
+    // Kyron changed before the render was held: the run says so.
+    expect(finished.events.map((event) => event.message)).toContain(repaired);
+  });
+
+  it("repairs, then checks, then reads the render's starting state, noting the repair once", async () => {
+    const kyron = fakeKyronSource(fixedPacket(), { video: true });
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    const order: string[] = [];
+    const source = mocks.kyronSource as LessonContentSource;
+    const repaired = `Before rendering, QA repaired the template's closing page in "Conclusion" (Full Image layout, with its picture).`;
+
+    await runToCompletion(run.id);
+    await approveRender(run.id, user);
+    source.repairBeforeRender = async () => {
+      order.push("repair");
+
+      return [{ level: "info", message: repaired }];
+    };
+    source.renderBlockers = async () => {
+      order.push("check");
+
+      return [];
+    };
+    source.readVideoBaseline = async () => {
+      order.push("baseline");
+
+      return { staleFailures: [] };
+    };
+
+    const finished = await runToCompletion(run.id);
+
+    expect(order).toEqual(["repair", "check", "baseline"]);
+    expect(kyron.renders()).toBe(1);
+    expect(finished.events.filter((event) => event.message === repaired)).toHaveLength(1);
+  });
+
+  it("tries again, as often as a render check, when Kyron could not be read before the render, and pays once", async () => {
+    const kyron = fakeKyronSource(fixedPacket(), { video: true });
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+    let calls = 0;
+
+    await runToCompletion(run.id);
+    await approveRender(run.id, user);
+    // More hiccups in a row than other steps are given.
+    (mocks.kyronSource as LessonContentSource).renderBlockers = async () => {
+      calls += 1;
+
+      if (calls <= 3) {
+        throw new KyronMcpError("KYRON_MCP_UNAVAILABLE", "Kyron MCP timed out.", true);
+      }
+
+      return [];
+    };
+
+    const finished = await runToCompletion(run.id);
+
+    expect(calls).toBe(4);
+    expect(kyron.renders()).toBe(1);
+    expect(finished.videoRequests).toBe(1);
+    expect(finished.events.some((event) => event.message.includes("before the render was requested"))).toBe(true);
   });
 
   it("does not count an old error alone as the render being seen in progress", async () => {
@@ -2556,7 +2655,7 @@ describe("steps whose attempt never finished", () => {
 
     expect(kyron.attempts()).toBe(0);
     expect(retried?.pendingSteps[0]).toEqual({ kind: "video_request" });
-    expect(retried?.events.at(-1)?.message).toContain("before anything was sent to Kyron");
+    expect(retried?.events.at(-1)?.message).toContain("before the render was requested");
 
     await processNextStep(run.id);
 

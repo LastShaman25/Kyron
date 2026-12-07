@@ -10,6 +10,8 @@ export const QA_READ_TOOLS: ReadonlySet<string> = new Set([
   "list_vocabulary_items",
   "get_lesson_lock_version",
   "validate_lesson",
+  // The layouts the lesson's theme can draw (names only are kept).
+  "list_scene_layout_previews",
 ]);
 
 // The only Kyron tools that change content which QA may call.

@@ -143,13 +143,13 @@ describe("course review on Check content & scenes", () => {
 
   it("says which parts of the CPE or Stevens template are in the course", () => {
     expect(videoFormatLine(review(), cpe)).toBe(
-      "CPE template: background page behind every scene; opening page before the Introduction; closing page after the Conclusion.",
+      "CPE template: background page behind every scene; opening page at the start of the course; closing page at the end of the course.",
     );
 
     const noClosing = review({ activities: review().activities.slice(0, 1) });
 
     expect(videoFormatLine(noClosing, { ...cpe, format: "stevens" })).toBe(
-      "Stevens template: background page behind every scene; opening page before the Introduction. Missing: closing page after the Conclusion.",
+      "Stevens template: background page behind every scene; opening page at the start of the course. Missing: closing page at the end of the course.",
     );
   });
 
@@ -167,6 +167,8 @@ describe("course review on Check content & scenes", () => {
   it("offers the template's background page only once this check put it in the course", () => {
     expect(showsFormatBackground(review(), cpe)).toBe(true);
     expect(showsFormatBackground(review(), { ...cpe, status: "already_applied" })).toBe(true);
+    // The background is in even when a page has no place.
+    expect(showsFormatBackground(review(), { ...cpe, status: "incomplete" })).toBe(true);
     expect(showsFormatBackground(review(), { ...cpe, status: "skipped" })).toBe(false);
     expect(showsFormatBackground(review(), { ...cpe, status: "failed" })).toBe(false);
     expect(showsFormatBackground(review(), null)).toBe(false);
@@ -210,6 +212,13 @@ describe("course review on Check content & scenes", () => {
     expect(
       sceneSetupLine({ layout: "full_bleed_image", avatarStyle: "invisible", hasPicture: true, imageFit: "cover" }),
     ).toBe("Layout: Full picture · Avatar: hidden · Picture: yes, cover");
+    // Kyron's layouts today, as Kyron Studio names them.
+    expect(sceneSetupLine({ layout: "image_full", avatarStyle: "invisible", hasPicture: true, imageFit: "cover" })).toBe(
+      "Layout: Full Image · Avatar: hidden · Picture: yes, cover",
+    );
+    expect(sceneSetupLine({ layout: "text_center", avatarStyle: "circular" })).toBe(
+      "Layout: Centered Text · Avatar: circular · Picture: no",
+    );
     expect(sceneSetupLine({ layout: null, hasPicture: false, generationFailed: true })).toBe(
       "Layout: none · Picture: no · Kyron could not generate this scene",
     );

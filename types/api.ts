@@ -661,6 +661,10 @@ export type KyronCourseReview = {
   misconceptions: KyronLessonMisconception[];
   vocabulary: Array<{ id: string; term: string; definition: string | null }>;
   activities: KyronReviewActivity[];
+  // The layouts the lesson's theme can draw (Kyron's names and labels), read
+  // with the course. Absent when Kyron did not say, and on older reviews. Not
+  // part of the review's fingerprint.
+  themeLayouts?: Array<{ name: string; label: string }>;
 };
 
 export type KyronReviewActivity = {
@@ -1149,7 +1153,8 @@ export type QaRun = {
 
 export type QaVideoFormatResult = {
   format: VideoFormat;
-  status: "applied" | "already_applied" | "skipped" | "failed";
+  // incomplete: the background is in, but a page has no place or is missing.
+  status: "applied" | "already_applied" | "incomplete" | "skipped" | "failed";
   message: string | null;
   at: string;
 };

@@ -30,7 +30,7 @@ import {
 // only are copied, so no signed link (pictures, previews, videos, captions)
 // can reach the snapshot or the browser; a scene's picture is a yes/no.
 export function mapCourseReview(
-  source: Pick<KyronLessonRecords, "lesson" | "sections" | "activities" | "vocabulary">,
+  source: Pick<KyronLessonRecords, "lesson" | "sections" | "activities" | "vocabulary" | "themeLayouts">,
 ): KyronCourseReview {
   const lesson = asRecord(source.lesson) ?? {};
 
@@ -54,6 +54,8 @@ export function mapCourseReview(
       return id && term ? [{ id: String(id), term, definition: cap(readString(item, "definition")) }] : [];
     }),
     activities: source.activities.map(reviewActivity),
+    // Names and labels only, as read; outside the review's fingerprint.
+    ...(source.themeLayouts?.length ? { themeLayouts: source.themeLayouts.map(({ name, label }) => ({ name, label })) } : {}),
   };
 }
 

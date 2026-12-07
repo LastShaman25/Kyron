@@ -8,6 +8,20 @@ import type { KyronToolReader } from "@/server/kyron-mcp/types";
 import type { KyronBuildCheck, QaActivity, QaActivityType, QaLessonContent, QaQuestion, QaScene } from "@/types/api";
 
 import { ContentConflictError, RenderNotSentError } from "./content-errors";
+import {
+  closingTarget,
+  FORMAT_CLOSING_TITLE,
+  FORMAT_OPENING_TITLE,
+  FORMAT_PAGE_SETUP,
+  type FormatPage,
+  formatPageTitle,
+  isFormatScene,
+  LECTURE_STYLE_TYPES,
+  openingTarget,
+  pageRepairs,
+  parseThemeLayouts,
+  type ThemeLayout,
+} from "./scene-layouts";
 import { MAX_FIELD_LENGTH, readActivityField, readLessonField, replaceOnce } from "./snapshot";
 import type { LessonPacket } from "./types";
 
@@ -103,20 +117,25 @@ export type KyronLessonRecords = {
   sections: unknown;
   activities: unknown[];
   vocabulary: unknown;
+  // The layouts the lesson's theme can draw (names and labels only); null
+  // when not asked for or Kyron did not say.
+  themeLayouts?: ThemeLayout[] | null;
 };
 
 // Reads a generated draft through Kyron MCP: collection → draft lesson →
 // sections → activities, plus the vocabulary. Only read-only tools are called.
 export async function readKyronLessonData(draftId: number): Promise<KyronLessonData> {
-  return parseKyronLessonData(await readKyronLessonRecords(draftId));
+  return parseKyronLessonData(await readKyronLessonRecords(draftId, "qa.read", { themeLayouts: false }));
 }
 
-// The same reads, in the same order, keeping Kyron's records as returned.
+// The same reads, in the same order, keeping Kyron's records as returned,
+// then the layouts the lesson's theme can draw (unless themeLayouts is false).
 // The purpose labels the log: QA's own read, or one a person's course review
 // asked for.
 export async function readKyronLessonRecords(
   draftId: number,
   purpose: ReadPurpose = "qa.read",
+  { themeLayouts = true }: { themeLayouts?: boolean } = {},
 ): Promise<KyronLessonRecords> {
   return withKyronReader(async (read) => {
     const collection = await read("get_lesson_collection", { id: draftId });
@@ -129,14 +148,62 @@ export async function readKyronLessonRecords(
       activities.push(await read("get_lesson_activity", { id }));
     }
 
+    const vocabulary = await read("list_vocabulary_items", { lesson_id: lessonId });
+
     return {
       collection,
       lesson,
       sections: rawSections,
       activities,
-      vocabulary: await read("list_vocabulary_items", { lesson_id: lessonId }),
+      vocabulary,
+      ...(themeLayouts ? { themeLayouts: await readThemeLayouts(read, activities) } : {}),
     };
   }, purpose);
+}
+
+// The layouts the lesson's theme can draw: Kyron offers one scene its theme's
+// layouts (the same list for every kind of scene, Dec 2026). Asked of the
+// first scene that is not a template page. Unknown only when Kyron does not
+// let QA ask (the same for every read) or answers with no list; any other
+// failure fails the read like the rest of it, so a hiccup is retried instead
+// of the checks that need the layouts quietly passing.
+async function readThemeLayouts(read: KyronToolReader, activities: unknown[]): Promise<ThemeLayout[] | null> {
+  const sceneId = firstSceneId(activities);
+
+  if (!sceneId) {
+    return null;
+  }
+
+  try {
+    return parseThemeLayouts(await read("list_scene_layout_previews", { id: sceneId }));
+  } catch (error) {
+    if (error instanceof KyronMcpError && error.code === "KYRON_MCP_TOOL_NOT_ALLOWED") {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
+function firstSceneId(activities: unknown[]): number | null {
+  for (const activity of activities) {
+    const record = asRecord(activity);
+
+    for (const field of VIDEO_FIELDS) {
+      const part = asRecord(record?.[field]);
+
+      for (const item of Array.isArray(part?.scenes) ? part.scenes : []) {
+        const scene = asRecord(item);
+        const id = readId(scene?.id);
+
+        if (id && !isFormatScene(readText(scene?.scene_title))) {
+          return id;
+        }
+      }
+    }
+  }
+
+  return null;
 }
 
 // QA's lesson data from one read's records; refuses the same malformed
@@ -407,65 +474,92 @@ export function failedParts(record: Record<string, unknown> | null): { parts: st
   return { parts, failedScenes };
 }
 
-// The scenes the video format adds, told apart by their titles.
-export const FORMAT_OPENING_TITLE = "Course opening page";
-export const FORMAT_CLOSING_TITLE = "Course closing page";
-
-export function isFormatScene(title: string | null): boolean {
-  return title === FORMAT_OPENING_TITLE || title === FORMAT_CLOSING_TITLE;
-}
+// The scenes the video format adds (see ./scene-layouts).
+export { FORMAT_CLOSING_TITLE, FORMAT_OPENING_TITLE, isFormatScene };
 
 export type KyronFormatSetup = {
   primaryColor: string;
   textColor: string;
-  // 1920x1080 PNGs: every scene's background, and the two full-frame pages.
-  background: Buffer;
-  opening: Buffer;
-  closing: Buffer;
+  // 1920x1080 PNGs, made only when a write needs them: every scene's
+  // background, and the two full-frame pages.
+  background: () => Promise<Buffer>;
+  opening: () => Promise<Buffer>;
+  closing: () => Promise<Buffer>;
   openingNarration: string;
   closingNarration: string;
 };
 
+export type FormatPageOutcome = {
+  // ok: in place as it should be; added; repaired (its setup or picture);
+  // no_place: the course has no lecture-style activity to hold it; missing:
+  // not added (at render time, or without the template's theme).
+  status: "ok" | "added" | "repaired" | "no_place" | "missing";
+  // The activity it is in, or belongs in.
+  activityName: string | null;
+  // In a lecture, because the course has no Introduction (opening page) or
+  // Conclusion (closing page).
+  fallback: boolean;
+};
+
+export type KyronFormatOutcome = {
+  // ok: the theme was already set; applied: set now; not_applied: not set,
+  // and not allowed to be (videos were rendered).
+  theme: "ok" | "applied" | "not_applied";
+  opening: FormatPageOutcome;
+  closing: FormatPageOutcome;
+};
+
+export type FormatApplyOptions = {
+  // False once videos were rendered: a new background makes Kyron re-render
+  // every video.
+  mayChangeTheme?: boolean;
+  // False at render time: the course was approved without a missing page.
+  mayAddPages?: boolean;
+};
+
+type LectureScene = {
+  id: number;
+  order: number;
+  title: string | null;
+  layout: string | null;
+  avatarStyle: string | null;
+  imageFit: string | null;
+  hasPicture: boolean;
+};
+
+const NO_PAGE: FormatPageOutcome = { status: "missing", activityName: null, fallback: false };
+
 // Applies a video format to a generated lesson, before QA and the person's
 // review: the template's page as the background of every scene (the lesson's
 // custom-background theme; Kyron's own logo off, since the page carries one),
-// an opening page before the Introduction and a closing page after the
-// Conclusion. Nothing is rendered: no render flags are sent, and the approved
-// render at the end draws the videos. Safe to repeat: what is there is kept.
+// an opening page at the start of the course and a closing page at its end,
+// both full-frame ("Full Image", avatar hidden). Pages already there are
+// repaired to that setup: the first pages were written in a layout the theme
+// cannot draw, which made their videos fail. Nothing is rendered: no render
+// flags are sent, and the approved render draws the videos. Safe to repeat.
 export async function applyKyronVideoFormat(
   draftId: number,
   setup: KyronFormatSetup,
-): Promise<"applied" | "already_applied"> {
+  { mayChangeTheme = true, mayAddPages = true }: FormatApplyOptions = {},
+): Promise<KyronFormatOutcome> {
   return withKyronWriter(async ({ read, write }) => {
     const { lessonId } = await readCollection(read, draftId);
-    const lesson = asRecord(await read("get_lesson", { id: lessonId }));
     const { activities } = await listActivities(read, lessonId);
-    const records = await Promise.all(
-      [firstOfType(activities, "introduction"), lastClosingActivity(activities)].map(async (activity) =>
-        activity ? asRecord(await read("get_lesson_activity", { id: activity.id })) : null,
-      ),
-    );
-    const [opening, closing] = records;
-    const hasOpening = sceneTitles(opening).includes(FORMAT_OPENING_TITLE);
-    const hasClosing = sceneTitles(closing).includes(FORMAT_CLOSING_TITLE);
-    const themed = readText(lesson?.slide_template) === "custom_background";
-
-    if (themed && hasOpening && (hasClosing || !closing)) {
-      return "already_applied";
-    }
-
+    const lectures = activities.filter((activity) => LECTURE_STYLE_TYPES.has(activity.type ?? ""));
     // Each write is decided from a record read after its lock version, so an
     // edit made in between (another apply, a person in Kyron Studio) makes
     // Kyron refuse the write instead of adding a page twice.
     const lockVersion = async () => parseLockVersion(await read("get_lesson_lock_version", { id: lessonId }));
-    const readActivity = async (id: number | null) => (id ? asRecord(await read("get_lesson_activity", { id })) : null);
+    const readActivity = async (id: number) => asRecord(await read("get_lesson_activity", { id }));
+    const themeOf = async () => readText(asRecord(await read("get_lesson", { id: lessonId }))?.slide_template);
     const upload = async (bytes: Buffer, filename: string) => uploadToKyron(write, bytes, filename);
+    let theme: KyronFormatOutcome["theme"] = (await themeOf()) === "custom_background" ? "ok" : "not_applied";
 
-    if (!themed) {
-      const imageSignedId = await upload(setup.background, "video-background.png");
+    if (theme === "not_applied" && mayChangeTheme) {
+      const imageSignedId = await upload(await setup.background(), "video-background.png");
       const lock = await lockVersion();
 
-      if (readText(asRecord(await read("get_lesson", { id: lessonId }))?.slide_template) !== "custom_background") {
+      if ((await themeOf()) !== "custom_background") {
         await write("update_lesson", {
           id: lessonId,
           slide_template: "custom_background",
@@ -476,51 +570,146 @@ export async function applyKyronVideoFormat(
           lesson_lock_version: lock,
         });
       }
+
+      theme = "applied";
     }
 
-    if (opening && !hasOpening) {
-      const imageSignedId = await upload(setup.opening, "opening-page.png");
-      const lock = await lockVersion();
-      const current = await readActivity(readId(opening.id));
+    // Without the template's theme its pages would sit on Kyron's own look.
+    if (theme === "not_applied") {
+      return { theme, opening: NO_PAGE, closing: NO_PAGE };
+    }
 
-      if (current && !sceneTitles(current).includes(FORMAT_OPENING_TITLE)) {
-        const scenes = scenesOf(current);
-        const first = scenes.reduce((lowest, scene) => Math.min(lowest, scene.order), scenes[0]?.order ?? 0);
+    // The pages are looked for in every lecture-style activity, so one is
+    // never added twice when its activity is not the one it would go in now.
+    const records = new Map<number, Record<string, unknown> | null>();
 
-        await write("update_lesson_activity", {
-          id: readId(current.id),
-          lesson_lock_version: lock,
-          lecture_video: {
-            scenes: [
-              // The existing scenes move one place down; the page goes first.
-              ...scenes.map((scene) => ({ id: scene.id, scene_order: scene.order + 1 })),
-              formatScene(FORMAT_OPENING_TITLE, first, imageSignedId, setup.openingNarration),
-            ],
-          },
-        });
+    for (const activity of lectures) {
+      records.set(activity.id, await readActivity(activity.id));
+    }
+
+    const outcome = async (page: FormatPage): Promise<FormatPageOutcome> => {
+      const title = formatPageTitle(page);
+      const home = page === "opening" ? "introduction" : "conclusion";
+      const copies = lectures.flatMap((activity) =>
+        lectureScenes(records.get(activity.id) ?? null)
+          .filter((scene) => scene.title === title)
+          .map((scene) => ({ activity, scene })),
+      );
+
+      if (copies.length > 0) {
+        let repaired = false;
+
+        for (const copy of copies) {
+          repaired = (await repairPage(page, copy.activity.id, copy.scene)) || repaired;
+        }
+
+        return {
+          status: repaired ? "repaired" : "ok",
+          activityName: copies[0].activity.name,
+          fallback: copies[0].activity.type !== home,
+        };
       }
-    }
 
-    if (closing && !hasClosing) {
-      const imageSignedId = await upload(setup.closing, "closing-page.png");
+      const target = page === "opening" ? openingTarget(lectures) : closingTarget(lectures);
+
+      if (!target) {
+        return { status: "no_place", activityName: null, fallback: false };
+      }
+
+      const place = { activityName: target.name, fallback: target.type !== home };
+
+      if (!mayAddPages) {
+        return { status: "missing", ...place };
+      }
+
+      return { status: (await addPage(page, target.id)) ? "added" : "ok", ...place };
+    };
+
+    // A page in another setup, or without its picture, gets the full-frame
+    // setup (and its picture again). Only that scene changes; its narration
+    // and order stay. Returns whether anything was written.
+    const repairPage = async (page: FormatPage, activityId: number, seen: LectureScene): Promise<boolean> => {
+      const needs = pageRepairs(seen);
+
+      if (!needs.setup && !needs.picture) {
+        return false;
+      }
+
+      const imageSignedId = needs.picture ? await upload(await setup[page](), `${page}-page.png`) : null;
+      const lock = await lockVersion();
+      const current = lectureScenes(await readActivity(activityId)).find(
+        (scene) => scene.id === seen.id && scene.title === formatPageTitle(page),
+      );
+      const fresh = current ? pageRepairs(current) : null;
+
+      if (!current || !fresh || (!fresh.setup && !(fresh.picture && imageSignedId))) {
+        return false;
+      }
+
+      await write("update_lesson_activity", {
+        id: activityId,
+        lesson_lock_version: lock,
+        lecture_video: {
+          scenes: [
+            {
+              id: current.id,
+              ...FORMAT_PAGE_SETUP,
+              ...(fresh.picture && imageSignedId ? { scene_image_signed_id: imageSignedId } : {}),
+            },
+          ],
+        },
+      });
+
+      return true;
+    };
+
+    // The opening page goes first (the activity's scenes move one place
+    // down), the closing page last. Returns whether it was added.
+    const addPage = async (page: FormatPage, activityId: number): Promise<boolean> => {
+      const imageSignedId = await upload(await setup[page](), `${page}-page.png`);
       const lock = await lockVersion();
       // Read again: if one activity takes both pages, it already moved down.
-      const current = await readActivity(readId(closing.id));
+      const current = await readActivity(activityId);
+      const scenes = lectureScenes(current);
 
-      if (current && !sceneTitles(current).includes(FORMAT_CLOSING_TITLE)) {
-        const last = scenesOf(current).reduce((highest, scene) => Math.max(highest, scene.order), -1);
-
-        await write("update_lesson_activity", {
-          id: readId(current.id),
-          lesson_lock_version: lock,
-          lecture_video: {
-            scenes: [formatScene(FORMAT_CLOSING_TITLE, last + 1, imageSignedId, setup.closingNarration)],
-          },
-        });
+      if (!current || scenes.some((scene) => scene.title === formatPageTitle(page))) {
+        return false;
       }
-    }
 
-    return "applied";
+      const narration = page === "opening" ? setup.openingNarration : setup.closingNarration;
+      const scenesToWrite =
+        page === "opening"
+          ? [
+              ...scenes.map((scene) => ({ id: scene.id, scene_order: scene.order + 1 })),
+              formatScene(
+                formatPageTitle(page),
+                scenes.reduce((lowest, scene) => Math.min(lowest, scene.order), scenes[0]?.order ?? 0),
+                imageSignedId,
+                narration,
+              ),
+            ]
+          : [
+              formatScene(
+                formatPageTitle(page),
+                scenes.reduce((highest, scene) => Math.max(highest, scene.order), -1) + 1,
+                imageSignedId,
+                narration,
+              ),
+            ];
+
+      await write("update_lesson_activity", {
+        id: activityId,
+        lesson_lock_version: lock,
+        lecture_video: { scenes: scenesToWrite },
+      });
+
+      return true;
+    };
+
+    const opening = await outcome("opening");
+    const closing = await outcome("closing");
+
+    return { theme, opening, closing };
   });
 }
 
@@ -529,31 +718,15 @@ function formatScene(title: string, order: number, imageSignedId: string, narrat
   return {
     scene_order: order,
     scene_title: title,
-    scene_layout: "full_bleed_image",
+    ...FORMAT_PAGE_SETUP,
     scene_image_signed_id: imageSignedId,
-    scene_image_fit: "cover",
-    avatar_style: "invisible",
     scene_narration: narration,
   };
 }
 
-function firstOfType(activities: ListedActivity[], type: string): ListedActivity | null {
-  return activities.find((activity) => activity.type === type) ?? null;
-}
-
-// The course's last Conclusion (the last topic's), or else its last
-// lecture-style activity.
-function lastClosingActivity(activities: ListedActivity[]): ListedActivity | null {
-  const fromEnd = [...activities].reverse();
-
-  return (
-    fromEnd.find((activity) => activity.type === "conclusion") ??
-    fromEnd.find((activity) => Boolean(activity.type) && INSTRUCTION_TYPES.has(activity.type ?? "")) ??
-    null
-  );
-}
-
-function scenesOf(record: Record<string, unknown> | null): Array<{ id: number; order: number; title: string | null }> {
+// A lecture video's scenes with their order, title and setup (whether there
+// is a picture, never its link).
+function lectureScenes(record: Record<string, unknown> | null): LectureScene[] {
   const part = asRecord(record?.lecture_video);
 
   return (Array.isArray(part?.scenes) ? part.scenes : []).flatMap((item) => {
@@ -561,13 +734,19 @@ function scenesOf(record: Record<string, unknown> | null): Array<{ id: number; o
     const id = readId(scene?.id);
 
     return scene && id
-      ? [{ id, order: typeof scene.scene_order === "number" ? scene.scene_order : 0, title: readText(scene.scene_title) }]
+      ? [
+          {
+            id,
+            order: typeof scene.scene_order === "number" ? scene.scene_order : 0,
+            title: readText(scene.scene_title),
+            layout: readText(scene.scene_layout),
+            avatarStyle: readText(scene.avatar_style),
+            imageFit: readText(scene.scene_image_fit),
+            hasPicture: Boolean(readText(scene.scene_image_url)),
+          },
+        ]
       : [];
   });
-}
-
-function sceneTitles(record: Record<string, unknown> | null): Array<string | null> {
-  return scenesOf(record).map((scene) => scene.title);
 }
 
 const UPLOAD_TIMEOUT_MS = 30_000;

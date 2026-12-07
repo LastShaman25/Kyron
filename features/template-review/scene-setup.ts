@@ -2,6 +2,13 @@
 // "Check content & scenes" page and by its fallback scene list.
 
 export const LAYOUT_LABELS: Record<string, string> = {
+  // Kyron's layouts today, as Kyron Studio names them (Dec 2026).
+  image_full: "Full Image",
+  image_left: "Image Left",
+  text_left: "Text Left",
+  text_center: "Centered Text",
+  text_bottom: "Text Bottom",
+  // Older layouts, still on courses made before.
   intro: "Title",
   image_info: "Picture and text",
   full_bleed_image: "Full picture",

@@ -13,7 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { ElapsedTime, TimeAgo } from "@/components/ui/elapsed-time";
+import { ElapsedTime } from "@/components/ui/elapsed-time";
 import { WorkLocation } from "@/components/ui/work-location";
 import { summarizeStatusMessage, videoOnlyFailure } from "@/features/drafts/kyron-drafts/build-report";
 import { GENERATING_HINT } from "@/features/drafts/kyron-drafts/elapsed";
@@ -215,7 +215,7 @@ function SubmittedDraftStatus({
             {summarizeStatusMessage(statusMessage(pollingState, workspace))}
           </p>
           {draft?.status === "started" ? (
-            <GeneratingProgress checkedAt={pollingState.lastCheckedAt} startedAt={draft.createdAt} />
+            <GeneratingProgress startedAt={draft.createdAt} />
           ) : null}
           {draft && pollingState.phase !== "unavailable" && pollingState.phase !== "request_error" ? (
             <KyronBuildReport draft={draft} onReviewStarted={onCheckNow} workspaceId={workspace.id} />
@@ -271,29 +271,10 @@ function SubmittedDraftStatus({
               Check status again
             </Button>
           </div>
-        ) : (
-          <Button
-            className="min-h-10 w-fit"
-            disabled={pollingState.phase === "checking"}
-            onClick={onCheckNow}
-            type="button"
-            variant="outline"
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={pollingState.checking ? "animate-spin" : undefined}
-            />
-            Check now
-          </Button>
-        )}
+        ) : null}
 
         <div className="border-t border-border pt-4 text-xs text-muted-foreground">
           <p>Draft {workspace.kyronDraftId}</p>
-          {pollingState.lastCheckedAt ? (
-            <p className="mt-1">
-              Checked <TimeAgo at={pollingState.lastCheckedAt} />
-            </p>
-          ) : null}
         </div>
 
         {pollingState.phase === "unavailable" ? (
@@ -334,7 +315,7 @@ function ReadinessItem({
 
 // The build clock runs from Kyron's start time on its own, so it keeps
 // ticking between status checks.
-function GeneratingProgress({ checkedAt, startedAt }: { checkedAt: Date | null; startedAt: string }) {
+function GeneratingProgress({ startedAt }: { startedAt: string }) {
   const hasStart = Number.isFinite(Date.parse(startedAt));
 
   return (
@@ -348,12 +329,6 @@ function GeneratingProgress({ checkedAt, startedAt }: { checkedAt: Date | null; 
         ) : (
           "Building"
         )}
-        {checkedAt ? (
-          <>
-            {" "}
-            · checked <TimeAgo at={checkedAt} />
-          </>
-        ) : null}
       </p>
       <p>{GENERATING_HINT}</p>
     </div>

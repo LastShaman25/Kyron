@@ -47,6 +47,22 @@ describe("video format on the QA record", () => {
       text: expect.stringContaining("Stevens video format applied: the template's background page is behind every scene"),
     });
     expect(videoFormatSummary(run({ videoFormat: format("already_applied") }))?.text).toContain("already in the course");
+    // A check that kept what it did says where each page is.
+    expect(
+      videoFormatSummary(run({ videoFormat: format("applied", 'background page behind every scene; opening page added at the start of "Modeling Measurements"') }))
+        ?.text,
+    ).toBe('Stevens video format applied: background page behind every scene; opening page added at the start of "Modeling Measurements".');
+  });
+
+  it("warns when the format is only partly in the course, without a retry that cannot help", () => {
+    const message =
+      "background page behind every scene; no opening page: the course has no activity with a lecture video to hold it; no closing page: the course has no activity with a lecture video to hold it";
+
+    expect(videoFormatSummary(run({ videoFormat: format("incomplete", message), renderApproval: pending }))).toEqual({
+      tone: "warning",
+      canRetry: false,
+      text: `The Stevens video format is only partly in the course: ${message}.`,
+    });
   });
 
   it("explains a skipped format without offering a retry", () => {

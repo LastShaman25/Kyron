@@ -1,7 +1,15 @@
 import "server-only";
 
-import type { QaActivity, QaScene } from "@/types/api";
+import type { KyronCourseReview, QaActivity, QaScene } from "@/types/api";
 
+import {
+  layoutChoices,
+  layoutLabel,
+  type LayoutProblem,
+  sceneLayoutProblems,
+  type TemplatePageProblem,
+  templatePageProblems,
+} from "../scene-layouts";
 import { readActivityField } from "../snapshot";
 import { lessonTerms, nearDuplicate, teachingProblem } from "../teaching-content";
 import { truncate } from "./lesson-text";
@@ -45,14 +53,19 @@ export async function evaluateStructure({
     ...(snapshot.lesson.sections ?? []).map((section) => section.topic),
   ];
 
+  // Slides the course's theme cannot draw, and the template's pages: from the
+  // review copy, which keeps the template's pages and the theme's layouts.
+  const slideProblems = findSlideProblems(snapshot.review);
+
   for (const activity of snapshot.activities) {
     const missing = snapshot.missingFields.filter(
       (field) => field.activityId === activity.id,
     );
     const placeholders = findUnfinishedText(activity);
     const integrityProblems = findQuestionProblems(activity);
-    const setupProblems = findSceneSetupProblems(activity);
-    const setupKnown = (activity.scenes ?? []).some((scene) => scene.layout !== undefined);
+    const activitySlides = slideProblems.filter((problem) => problem.activityId === activity.id);
+    const setupProblems = [...findSceneSetupProblems(activity), ...activitySlides];
+    const setupKnown = activitySlides.length > 0 || (activity.scenes ?? []).some((scene) => scene.layout !== undefined);
     // Not the activity's title: a Kyron conversation is named after its
     // question, which would make the whole question look like subject words.
     const teaching = findTeachingProblems(activity, lessonTerms(subject));
@@ -139,7 +152,7 @@ export async function evaluateStructure({
         ...finding({
           criterionId: "structure.scene-setup",
           activityId: activity.id,
-          fieldPath: `scenes.${problem.sceneId}.${problem.field}`,
+          fieldPath: problem.fieldPath ?? `scenes.${problem.sceneId}.${problem.field}`,
           severity: problem.severity,
           observedText: null,
           expectedBehavior: problem.expected,
@@ -188,6 +201,8 @@ function layoutFamily(layout: string): "picture" | "text" | null {
 
 type SceneSetupProblem = {
   sceneId: string;
+  // Instead of the scene's field: a template page that is missing.
+  fieldPath?: string;
   // "Scene N (title)", numbered as the review page shows the scenes.
   label: string;
   // The field the finding names: the scene's setup, which QA cannot change,
@@ -283,6 +298,88 @@ function findSceneSetupProblems(activity: QaActivity): SceneSetupProblem[] {
 
     return [];
   });
+}
+
+type SlideProblem = SceneSetupProblem & { activityId: string };
+
+const TEMPLATE_PAGE_REPAIR =
+  "QA adds and repairs the template's pages at the start of each check and again before rendering, and holds the render if a page still cannot be drawn; this one could not be fixed during this check, so run QA again.";
+
+// Scenes in a layout the course's theme cannot draw (Kyron fails the whole
+// video), and the CPE/Stevens template's opening and closing pages: in the
+// course, full-frame, with their picture. Read from the review copy, which
+// keeps the template's pages. The template's pages need no list of the
+// theme's layouts; other scenes are judged only when the list was read.
+// Each kind of problem has its own field, so two problems of one scene stay
+// two findings.
+function findSlideProblems(review: KyronCourseReview | undefined): SlideProblem[] {
+  if (!review) {
+    return [];
+  }
+
+  const choices = review.themeLayouts?.length ? layoutChoices(review.themeLayouts) : "";
+  const layouts = sceneLayoutProblems(review).map((problem: LayoutProblem): SlideProblem => ({
+    activityId: problem.activityId,
+    sceneId: problem.sceneId,
+    fieldPath: `scenes.${problem.sceneId}.layout`,
+    label: problem.formatPage ? `The template's ${problem.formatPage} page` : problem.sceneLabel,
+    field: "setup",
+    severity: "major",
+    message: `This scene uses the "${layoutLabel(problem.layout)}" layout, which this course's theme cannot draw, so Kyron would fail to render the activity's video.`,
+    expected: `A layout this theme offers: ${choices}.`,
+    escalation: `Pick one of the theme's layouts for this scene in Kyron Studio (${choices}). QA does not change the layouts of scenes it did not add, nor its own pages while the course is not in the template's theme, ${LEFT_FOR_PERSON}`,
+  }));
+  const pages = templatePageProblems(review).flatMap((problem: TemplatePageProblem): SlideProblem[] => {
+    // A course with no lecture video has no place for it: the run's template
+    // step says so.
+    if (!problem.activityId) {
+      return [];
+    }
+
+    const base = {
+      activityId: problem.activityId,
+      label: `The template's ${problem.page} page`,
+      field: "setup" as const,
+      severity: "major" as const,
+      escalation: TEMPLATE_PAGE_REPAIR,
+    };
+
+    switch (problem.kind) {
+      case "missing":
+        return [
+          {
+            ...base,
+            sceneId: "",
+            fieldPath: `template.${problem.page}`,
+            message: `It is not in the course; it belongs at the ${problem.page === "opening" ? "start" : "end"} of "${problem.activityName}".`,
+            expected: `The template's ${problem.page} page at the ${problem.page === "opening" ? "start" : "end"} of the course.`,
+          },
+        ];
+      case "layout":
+        return [
+          {
+            ...base,
+            sceneId: problem.sceneId ?? "",
+            fieldPath: `scenes.${problem.sceneId}.layout`,
+            message: problem.layout
+              ? `It uses the "${layoutLabel(problem.layout)}" layout instead of Full Image, which the template's theme may not draw, so Kyron could fail to render the activity's video.`
+              : "It has no layout, so Kyron could fail to render the activity's video.",
+            expected: "The template's page in the Full Image layout.",
+          },
+        ];
+      case "picture":
+        return [
+          {
+            ...base,
+            sceneId: problem.sceneId ?? "",
+            message: "It has no picture, so the video would show an empty frame.",
+            expected: "The template's page with its picture.",
+          },
+        ];
+    }
+  });
+
+  return [...layouts, ...pages];
 }
 
 // "Scene N (title)", numbered as the review page shows the scenes.
