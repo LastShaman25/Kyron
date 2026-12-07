@@ -239,7 +239,10 @@ export async function replaceAccountCode(id: string, codeHash: string): Promise<
   return rows[0] ? toAccountRecord(rows[0]) : null;
 }
 
-function builtInAccount(id: string): SessionAccount | null {
+// A built-in account (CPE Admin, CPE Test) as its env identity defines it:
+// what the env code signs in as before the accounts table exists, and while
+// the database cannot be reached.
+export function builtInAccount(id: string): SessionAccount | null {
   const identity = Object.values(ACCESS_IDENTITIES).find((item) => item.id === id);
 
   return identity

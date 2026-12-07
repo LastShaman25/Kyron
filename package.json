@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "vercel-build": "node scripts/migrate.mjs && next build",
     "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
     "qa:worker": "node --env-file-if-exists=.env.local scripts/qa-worker.mjs",
     "start": "next start",
@@ -16,7 +17,6 @@
     "@base-ui/react": "^1.6.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@napi-rs/canvas": "^1.0.8",
-    "@neondatabase/serverless": "^1.1.0",
     "@vercel/blob": "^2.8.0",
     "@xmldom/xmldom": "^0.9.12",
     "class-variance-authority": "^0.7.1",
@@ -27,6 +27,7 @@
     "next": "16.2.12",
     "openai": "^7.4.0",
     "pdfjs-dist": "^6.2.108",
+    "pg": "^8.23.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "server-only": "^0.0.1",
@@ -35,6 +36,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "eslint": "^9.0.0",

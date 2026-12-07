@@ -193,6 +193,36 @@ describe("the current user", () => {
     await expect(getCurrentUser()).rejects.toBe(outage);
     await expect(getPageUser()).rejects.toBe(outage);
   });
+
+  it("keeps the built-in accounts signed in while the database cannot be reached", async () => {
+    mocks.rows = () => {
+      throw Object.assign(new Error("Server error (HTTP status 402): Your account or project has exceeded the quota."), {
+        name: "NeonDbError",
+      });
+    };
+
+    // Signed in before the outage, at the account's stored version.
+    await signIn("access-admin", "admin", 3);
+    await expect(requireCurrentUserRole("admin")).resolves.toMatchObject({ id: "access-admin", name: "CPE Admin", role: "admin" });
+
+    // Signed in during it, from the env alone.
+    await signIn("access-developer", "developer", 1);
+    await expect(getWorkspaceAccount()).resolves.toEqual({ name: "CPE Test", role: "developer" });
+
+    // The role comes from the built-in identity, not the cookie.
+    await signIn("access-developer", "admin", 1);
+    await expect(requireCurrentUserRole("admin")).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("applies a disable and a new session version again once the database answers", async () => {
+    mocks.rows = () => [accountRow({ id: "access-developer", name: "CPE Test", status: "disabled", session_version: 1 })];
+    await signIn("access-developer", "developer", 1);
+    await expect(getCurrentUser()).rejects.toBeInstanceOf(AuthenticationRequiredError);
+
+    mocks.rows = () => [accountRow({ id: "access-admin", name: "CPE Admin", role: "admin", session_version: 4 })];
+    await signIn("access-admin", "admin", 3);
+    await expect(getCurrentUser()).rejects.toBeInstanceOf(AuthenticationRequiredError);
+  });
 });
 
 describe("matching a session to its account", () => {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { hashAccountCode, normalizeAccountCode } from "@/server/accounts/codes";
 import {
+  builtInAccount,
   signInBuiltIn,
   signInWithCodeHash,
 } from "@/server/accounts/repository";
@@ -73,7 +74,7 @@ export async function POST(request: NextRequest) {
     return requestErrorResponse("Enter an access code.");
   }
 
-  let signIn: { account: SessionAccount | null; method: SignInMethod };
+  let signIn: SignInResult;
 
   try {
     signIn = await findAccount(code);
@@ -85,7 +86,7 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const { account, method } = signIn;
+  const { account, method, recorded } = signIn;
 
   if (!account) {
     signInAttemptLimiter.recordFailure(attemptKey);
@@ -108,10 +109,13 @@ export async function POST(request: NextRequest) {
   await logEvent({
     category: "auth",
     event: "auth.sign_in",
-    message: `${account.name} signed in with ${METHOD_LABELS[method]}.`,
+    level: recorded ? "info" : "warn",
+    message: recorded
+      ? `${account.name} signed in with ${METHOD_LABELS[method]}.`
+      : `${account.name} signed in with ${METHOD_LABELS[method]} while the database could not be reached, so the sign-in was not recorded.`,
     actorId: account.id,
     actorRole: account.role,
-    data: { method },
+    data: recorded ? { method } : { method, databaseUnreachable: true },
   });
 
   const token = await createSessionToken(
@@ -134,19 +138,31 @@ export async function POST(request: NextRequest) {
   return response;
 }
 
+type SignInResult = {
+  account: SessionAccount | null;
+  method: SignInMethod;
+  // False when the database could not be reached to record the sign-in.
+  recorded: boolean;
+};
+
 // The env admin code signs in as CPE Admin; the env developer code as CPE
-// Test unless that account is disabled. Any other code is looked up among
-// active accounts, ignoring case, spaces and dashes.
-async function findAccount(
-  code: string,
-): Promise<{ account: SessionAccount | null; method: SignInMethod }> {
+// Test unless that account is disabled. The env decides who they are: the
+// database only records the sign-in and keeps a disabled CPE Test out, so
+// when it cannot be reached they sign in all the same (a disable cannot be
+// seen then). Any other code is looked up among active accounts, ignoring
+// case, spaces and dashes, and needs the database.
+async function findAccount(code: string): Promise<SignInResult> {
   const role = resolveAccessCode(code, getAccessCodes());
 
   if (role) {
-    return {
-      account: await signInBuiltIn(ACCESS_IDENTITIES[role]),
-      method: role === "admin" ? "env_admin" : "env_developer",
-    };
+    const identity = ACCESS_IDENTITIES[role];
+    const method = role === "admin" ? "env_admin" : "env_developer";
+
+    try {
+      return { account: await signInBuiltIn(identity), method, recorded: true };
+    } catch {
+      return { account: builtInAccount(identity.id), method, recorded: false };
+    }
   }
 
   const normalized = normalizeAccountCode(code);
@@ -154,6 +170,7 @@ async function findAccount(
   return {
     account: normalized ? await signInWithCodeHash(hashAccountCode(normalized)) : null,
     method: "account",
+    recorded: true,
   };
 }
 

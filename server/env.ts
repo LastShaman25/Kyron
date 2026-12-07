@@ -54,14 +54,14 @@ export function getServerEnv(): ServerEnv {
   return cachedServerEnv;
 }
 
+// The app's Postgres: Supabase's transaction pooler (port 6543), the
+// POSTGRES_URL that Supabase's Vercel integration also sets. Neon's
+// DATABASE_URL is no longer read (Dec 2026).
 export function getDatabaseUrl(): string {
-  const databaseUrl = process.env.DATABASE_URL?.trim();
+  const databaseUrl = readOptionalSecret("POSTGRES_URL");
 
-  if (
-    !databaseUrl ||
-    databaseUrl === "replace_with_your_neon_database_url"
-  ) {
-    throw new Error("DATABASE_URL is not configured.");
+  if (!databaseUrl) {
+    throw new Error("POSTGRES_URL is not configured.");
   }
 
   return databaseUrl;

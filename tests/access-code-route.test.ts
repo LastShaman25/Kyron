@@ -210,15 +210,44 @@ describe("access-code sign-in", () => {
     expect(account.status).toBe(401);
   });
 
-  it("reports a database outage as an error instead of letting anyone in", async () => {
+  it("signs the env codes in from the env alone while the database cannot be reached", async () => {
+    // Neon over its plan quota (Dec 7, 2026).
+    db.respond = () => {
+      throw Object.assign(new Error("Server error (HTTP status 402): Your account or project has exceeded the quota."), {
+        name: "NeonDbError",
+      });
+    };
+
+    const admin = await POST(signInRequest(adminCode));
+
+    expect(admin.status).toBe(200);
+    await expect(admin.json()).resolves.toEqual({ user: { name: "CPE Admin", role: "admin" } });
+    await expect(sessionClaims(admin)).resolves.toMatchObject({ sub: "access-admin", role: "admin", ver: 1 });
+    expect(logs.logEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "auth.sign_in",
+        level: "warn",
+        actorId: "access-admin",
+        data: { method: "env_admin", databaseUnreachable: true },
+      }),
+    );
+
+    const developer = await POST(signInRequest(developerCode));
+
+    expect(developer.status).toBe(200);
+    await expect(sessionClaims(developer)).resolves.toMatchObject({ sub: "access-developer", role: "developer" });
+  });
+
+  it("reports a database outage for an account code as an error instead of letting anyone in", async () => {
     db.respond = () => {
       throw new Error("fetch failed");
     };
 
-    const response = await POST(signInRequest(adminCode));
+    const response = await POST(signInRequest(accountCode));
 
     expect(response.status).toBe(500);
     await expect(sessionClaims(response)).resolves.toBeNull();
+    expect(JSON.stringify(logs.logEvent.mock.calls)).not.toContain(accountCode);
   });
 
   it("checks the origin and the code's presence before anything else", async () => {

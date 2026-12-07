@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
-import { findSessionAccount } from "@/server/accounts/repository";
+import { builtInAccount, findSessionAccount } from "@/server/accounts/repository";
 import type { SessionAccount } from "@/server/accounts/types";
 import type { UserRole, WorkspaceAccount } from "@/types/api";
 
@@ -93,7 +93,8 @@ export async function getWorkspaceAccount(): Promise<WorkspaceAccount | null> {
   return { name: state.user.name, role: state.user.role };
 }
 
-// Throws on database errors: an outage must not look like a signed-out user.
+// Throws on database errors for accounts other than the built-in ones: an
+// outage must not look like a signed-out user.
 export async function getSessionState(): Promise<SessionState> {
   return readSessionState();
 }
@@ -115,7 +116,7 @@ const readSessionState = cache(async (): Promise<SessionState> => {
     return { status: "ended", reason: "invalid_token", accountId: null };
   }
 
-  const account = await findSessionAccount(claims.sub);
+  const account = await sessionAccount(claims);
   const user = sessionUserFromAccount(claims, account);
 
   if (user) {
@@ -132,6 +133,25 @@ const readSessionState = cache(async (): Promise<SessionState> => {
     accountId: claims.sub,
   };
 });
+
+// The account behind a session. The built-in accounts are the env's: while
+// the database cannot be read, their sessions stay valid as the env defines
+// them (a disable or "end sessions" cannot be seen until it answers again).
+// Any other account needs the database, and an outage is an error, never a
+// sign-out.
+async function sessionAccount(claims: SessionClaims): Promise<SessionAccount | null> {
+  try {
+    return await findSessionAccount(claims.sub);
+  } catch (error) {
+    const builtIn = builtInAccount(claims.sub);
+
+    if (!builtIn) {
+      throw error;
+    }
+
+    return { ...builtIn, sessionVersion: claims.ver };
+  }
+}
 
 // The signed-in user, or null when the account no longer accepts this
 // session: missing, disabled, or its session version has moved on.

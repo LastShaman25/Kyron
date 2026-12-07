@@ -32,11 +32,11 @@ Length targets per content type (minutes), checked by QA:
 | Practice / quiz | 5 | 10 | 30 |
 
 Only workspace-created drafts appear in the management list. Kyron remains the
-source of truth for generation status; Neon stores workspace data, ownership,
-and the last synchronized Kyron state.
+source of truth for generation status; the app's Postgres database (Supabase)
+stores workspace data, ownership, and the last synchronized Kyron state.
 
 The Source Library stores private PDF, PPTX, and DOCX files in Vercel Blob and
-owner-scoped metadata in Neon. Files can support AI analysis, and one PDF or
+owner-scoped metadata in the database. Files can support AI analysis, and one PDF or
 PPTX can be streamed from private storage to Kyron during draft submission.
 Files linked to active workspaces cannot be deleted.
 
@@ -55,9 +55,13 @@ Files linked to active workspaces cannot be deleted.
    set up. Always name the file: a bare `vercel env pull` overwrites
    `.env.local`. For `npm run dev`, values in `.env.development.local` win
    over `.env.local`, so after each pull keep only the `BLOB_*` and `VERCEL_*`
-   entries in it and delete anything else (such as `DATABASE_URL`).
+   entries in it and delete anything else (such as `POSTGRES_URL`).
 4. Run `npm install`.
-5. Run `npm run db:migrate`.
+5. Set `POSTGRES_URL` in `.env.local` to the Supabase project's Transaction
+   pooler string (Supabase → Connect → Connection string, port 6543, with the
+   database password filled in). Every Vercel deploy creates and updates the
+   tables; for a database no deploy has reached yet, run `npm run db:migrate`
+   once.
 6. Run `npm run dev`.
 
 ### Sign-in and accounts
@@ -115,7 +119,7 @@ runs on localhost:
    as both the file's `client_id` and `KYRON_OAUTH_CLIENT_ID` in `.env.local`.
 4. Restart `npm run dev` and choose **Connect Kyron**.
 
-Tokens are encrypted with `TOKEN_ENCRYPTION_KEY` and stored in Neon
+Tokens are encrypted with `TOKEN_ENCRYPTION_KEY` and stored in the database
 (`kyron_mcp_connections`, one row), so the sign-in survives restarts and works
 on Vercel. A sign-in saved by the earlier file store (`.data/kyron-oauth.json`)
 is imported automatically the first time it is needed. **Kyron → Tools** lists
@@ -179,19 +183,19 @@ need a Vercel Pro plan; Hobby allows one run a day.
 
 The QA, content-version, log, production-job, defect and Kyron sign-in tables,
 Kyron build checks and the video format are migrations `100`–`130`; accounts
-are `131`–`134`. On a database shared with
-other branches, apply only those files instead of `npm run db:migrate`, which
-re-runs every migration:
-
-```bash
-node --env-file=.env.local -e "const fs=require('fs');const {neon}=require('@neondatabase/serverless');const sql=neon(process.env.DATABASE_URL);(async()=>{for(const f of fs.readdirSync('database/migrations').filter(f=>/^1\d\d_/.test(f)).sort()){await sql.query(fs.readFileSync('database/migrations/'+f,'utf8'));console.log('applied',f)}})()"
-```
+are `131`–`134`; `135` turns on row-level security for every table, so
+Supabase's Data API (which serves the `public` schema to anyone with the
+project's anon key) sees nothing, while the app, which owns the tables, is
+unaffected. Every migration is safe to run again: each deploy runs them all.
 
 ## Deploying to Vercel
 
 The app is entirely Next.js (App Router pages, Route Handlers and `proxy.ts`);
-`next build` produces everything Vercel runs. `scripts/migrate.mjs` and
-`scripts/qa-worker.mjs` are local tools only. Before the first deploy:
+`next build` produces everything Vercel runs. Vercel runs `vercel-build`
+(`package.json`): `scripts/migrate.mjs` applies every migration to
+`POSTGRES_URL`, then `next build`. A failed migration fails the deploy, and the
+current version stays live. `scripts/qa-worker.mjs` is a local tool only.
+Before the first deploy:
 
 0. **Commit everything:** stage with `git add -A` (not `git commit -a`, which
    skips new files), then check that `git status --short` lists nothing new.
@@ -206,7 +210,7 @@ The app is entirely Next.js (App Router pages, Route Handlers and `proxy.ts`);
    only** (untick Preview and Development, which Vercel's form selects by
    default; otherwise a local pull would bring the production database and
    codes onto your machine) `ACCESS_CODE_ADMIN`, `ACCESS_CODE_DEVELOPER` (optional), `SESSION_SECRET`,
-   `DATABASE_URL` (the production database, step 3), `TOKEN_ENCRYPTION_KEY`,
+   `POSTGRES_URL` (the database, step 3), `TOKEN_ENCRYPTION_KEY`,
    `CRON_SECRET`, `KYRON_API_KEY`, `KYRON_API_BASE_URL`, `QA_*`, `OPENAI_*`
    and `AI_GATEWAY_API_KEY`. Check the AI Gateway key still has budget (AI
    Gateway → Budgets & Spend), or give production its own key. Leave out
@@ -218,15 +222,13 @@ The app is entirely Next.js (App Router pages, Route Handlers and `proxy.ts`);
    check that `BLOB_STORE_ID` and `BLOB_WEBHOOK_PUBLIC_KEY` both appear under
    Environment Variables; add the key from the store's settings if it is
    missing. Without them every upload is refused.
-3. **Database:** give production its own empty database (a new Neon branch
-   with no data, or a new database); a copy of the development data would let
-   the production Cron resume test runs and spend the AI budget. Migrate it
-   with every file, in a fresh PowerShell window, then close that window so
-   the address cannot leak into a later `npm run dev`:
-   `$env:DATABASE_URL='<production database url>'; npm run db:migrate`
-   (a value already set wins over `.env.local`). The `1xx` command above only
-   works on a database that already has migrations `001`–`023`. Later, run new
-   migrations before pushing the deploy that needs them.
+3. **Database:** a Supabase project (since Dec 7, 2026; Neon before). Set
+   `POSTGRES_URL` to its Transaction pooler string (Supabase → Connect →
+   Connection string, port 6543, with the database password filled in). Adding
+   Supabase from Vercel's Storage tab sets it for you. Each deploy runs the
+   migrations before building, so the tables are created on the first deploy
+   and kept up to date by every later one. The app connects with TLS and does
+   not check the issuer of Supabase's own certificates.
 4. **Scheduler:** `vercel.json` adds the Cron job; Vercel sends `CRON_SECRET`.
    Each tick drives QA runs for up to 45 s, so a run nobody has open moves on
    every few seconds while it has work, and waits 30 s after a failed step.
@@ -260,7 +262,8 @@ Known gaps:
 - `app`: pages and thin Route Handlers
 - `features`: browser-facing workflows and UI
 - `server`: database, identity, AI, and Kyron integrations
-- `database/migrations`: idempotent Neon schema migrations
+- `database/migrations`: idempotent Postgres migrations, run by every Vercel
+  deploy
 - `components/ui`: shared shadcn/ui components
 - `types`: browser/server API contracts
 
