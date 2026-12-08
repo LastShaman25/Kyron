@@ -1159,6 +1159,9 @@ export type QaRun = {
   videoFormat?: QaVideoFormatResult | null;
   // Video renders requested for this run so far.
   videoRequests?: number;
+  // How the latest render ended; null while one runs, before any, and on
+  // runs from before Dec 2026.
+  renderOutcome?: QaRenderOutcome | null;
   // When the stage or its message last changed: the start of the current step.
   // A render keeps one message across its checks, so this is when it began.
   stageSince?: string;
@@ -1168,6 +1171,22 @@ export type QaRun = {
   currentStep?: QaStepKind | null;
   // Set on a stopped run that connecting Kyron starts again; null otherwise.
   stopCause?: QaStopCause | null;
+};
+
+// How a video render in Kyron ended, as QA's render checks saw it.
+export type QaRenderOutcome = {
+  // done: Kyron rendered every narrated video; failed: it could not render
+  // some (failedActivityIds names them when Kyron did); unfinished: the render
+  // did not finish in time, or its status could not be read; not_sent: the
+  // request failed, so Kyron may not have taken it.
+  status: "done" | "failed" | "unfinished" | "not_sent";
+  // Which render of the run: 1 the first, 2 the re-render after a narration fix.
+  render: number;
+  at: string;
+  failedActivityIds: string[];
+  // The copy of the course QA had checked when this render was requested: a
+  // newer one on the run means QA changed the course after this render.
+  snapshotId: string | null;
 };
 
 export type QaVideoFormatResult = {
@@ -1282,6 +1301,32 @@ export type QaCourseReviewResponse = {
   review: KyronCourseReview | null;
   // QA changed the course after it was approved.
   changedAfterApproval: boolean;
+};
+
+// A rendered video's state in Kyron: ready to play, failed, still rendering,
+// or not rendered (no video file).
+export type QaRenderedVideoStatus = "ready" | "failed" | "rendering" | "missing";
+
+// One narrated video of the approved course, as Kyron has it now. Never a link:
+// the video and its captions play through the app's own routes.
+export type QaRenderedVideo = {
+  activityId: string;
+  part: string;
+  status: QaRenderedVideoStatus;
+  // Kyron's length of the activity's video, when it gives one (lectures).
+  durationSeconds: number | null;
+  // Caption languages Kyron has for it, for example ["en"].
+  captionLanguages: string[];
+};
+
+// The rendered videos of a run's approved course, in course order, once its
+// render finished.
+export type QaRenderedVideosResponse = {
+  runId: string;
+  // The render they come from: 1 the first, 2 the re-render.
+  render: number;
+  readAt: string;
+  videos: QaRenderedVideo[];
 };
 
 // "applied" content really is in this state; "proposed" is a revision the

@@ -6,9 +6,17 @@ import {
   findWorkspaceOwnerByKyronDraftId,
   getDraftWorkspaceById,
 } from "@/server/drafts/workspaces/repository";
+import { finishedRender, type NarratedVideoPart, narratedVideoParts } from "@/lib/rendered-videos";
 import { canReviewTeamWork } from "@/lib/roles";
 import { paginationMeta, type PageRequest } from "@/server/http/pagination";
 import type { CurrentUser } from "@/server/identity/current-user";
+import {
+  openRenderedVideo,
+  readRenderedActivities,
+  readRenderedCaptions,
+  RenderedVideoMissingError,
+  type VideoAnswer,
+} from "@/server/kyron-content/rendered-videos";
 import { readScenePicture, type ReviewPicture } from "@/server/kyron-content/scene-picture";
 import { KYRON_NOT_CONNECTED_MESSAGE } from "@/server/kyron-mcp/errors";
 import { savedKyronSignIn } from "@/server/kyron-mcp/service";
@@ -34,6 +42,7 @@ import type {
   QaLessonSnapshot,
   QaMetricsResponse,
   QaPatchProposal,
+  QaRenderedVideosResponse,
   QaRun,
   QaRunDetailResponse,
   QaRunSummary,
@@ -546,6 +555,161 @@ export async function getScenePicture(
   return picture;
 }
 
+// The rendered videos of an approved course, once its render finished: each
+// narrated video in course order, with Kyron's state now, its length and its
+// caption languages. Read from Kyron (one read per activity, kept a minute);
+// never a link.
+export async function listRenderedVideos(runId: string, user: CurrentUser): Promise<QaRenderedVideosResponse> {
+  const run = await requireVisibleRun(runId, user);
+  const { notBefore, parts, render } = await renderedVideoParts(run);
+  const activities = await readRenderedActivities(
+    parts.map((item) => Number(item.activityId)),
+    { notBefore },
+  );
+
+  return {
+    runId: run.id,
+    render,
+    readAt: new Date().toISOString(),
+    videos: parts.map(({ activityId, part }) => {
+      const activity = activities.get(Number(activityId));
+      const video = activity?.parts.get(part);
+
+      return {
+        activityId,
+        part,
+        status: video?.status ?? "missing",
+        // Kyron gives one length per activity: its lecture video's.
+        durationSeconds: part === "lecture_video" ? (activity?.durationSeconds ?? null) : null,
+        captionLanguages: video ? [...video.captions.keys()] : [],
+      };
+    }),
+  };
+}
+
+// Which rendered video a page asks for: the activity, the part, and the
+// render its list came from.
+export type RenderedVideoRequest = { activityId: string; part: NarratedVideoPart; render: number };
+
+// A range of one rendered video, streamed from Kyron (see openRenderedVideo).
+export async function getRenderedVideo(
+  runId: string,
+  video: RenderedVideoRequest,
+  user: CurrentUser,
+  { head = false, range, signal }: { head?: boolean; range: string | null; signal?: AbortSignal },
+): Promise<VideoAnswer> {
+  const { notBefore } = await requireRenderedPart(await requireVisibleRun(runId, user), video);
+
+  return renderedMissingAsNotFound(() =>
+    openRenderedVideo(Number(video.activityId), video.part, range, { head, notBefore, signal }),
+  );
+}
+
+// One rendered video's captions in one language, as WebVTT text.
+export async function getRenderedCaptions(
+  runId: string,
+  video: RenderedVideoRequest,
+  language: string,
+  user: CurrentUser,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { notBefore } = await requireRenderedPart(await requireVisibleRun(runId, user), video);
+
+  return renderedMissingAsNotFound(() =>
+    readRenderedCaptions(Number(video.activityId), video.part, language, { notBefore, signal }),
+  );
+}
+
+async function renderedMissingAsNotFound<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw error instanceof RenderedVideoMissingError ? new QaNotFoundError(error.message) : error;
+  }
+}
+
+// The approved course's narrated videos, once a render finished; the render
+// they come from, and when it was recorded as over (Kyron reads from before
+// then may hold an earlier render's links).
+async function renderedVideoParts(run: StoredQaRun): Promise<{
+  parts: Array<{ activityId: string; part: NarratedVideoPart }>;
+  render: number;
+  notBefore: number | null;
+}> {
+  const render = finishedRender(toPublicRun(run));
+  const snapshotId = run.renderApproval?.snapshotId ?? null;
+
+  if (!render || !snapshotId) {
+    throw new QaNotFoundError("This course's videos have not finished rendering.");
+  }
+
+  const parts = (await approvedVideoParts(snapshotId)).filter((item) => isKyronActivityId(item.activityId));
+  const recordedAt = run.renderOutcome?.at ? Date.parse(run.renderOutcome.at) : Number.NaN;
+
+  return { parts, render: render.render, notBefore: Number.isFinite(recordedAt) ? recordedAt : null };
+}
+
+// A video is played only from a course whose render finished, only for one of
+// its narrated videos, and only from the render the page listed: a page from
+// before a re-render must not play the earlier videos as the new ones.
+async function requireRenderedPart(run: StoredQaRun, video: RenderedVideoRequest): Promise<{ notBefore: number | null }> {
+  const { notBefore, parts, render } = await renderedVideoParts(run);
+
+  if (!parts.some((item) => item.activityId === video.activityId && item.part === video.part)) {
+    throw new QaNotFoundError("This video is not part of the course you approved.");
+  }
+
+  if (video.render !== render) {
+    throw new QaNotFoundError("These videos were rendered again since this page loaded. Reload the page to see the new ones.");
+  }
+
+  return { notBefore };
+}
+
+// The narrated videos of an approval's course copy. Each range of a playing
+// video asks, so they are kept in memory for a while (the copy never changes).
+const APPROVED_PARTS_TTL_MS = 10 * 60_000;
+const MAX_APPROVED_PARTS = 100;
+const approvedParts = new Map<string, { parts: Array<{ activityId: string; part: NarratedVideoPart }>; expiresAt: number }>();
+
+async function approvedVideoParts(snapshotId: string): Promise<Array<{ activityId: string; part: NarratedVideoPart }>> {
+  const kept = approvedParts.get(snapshotId);
+
+  if (kept && kept.expiresAt > Date.now()) {
+    return kept.parts;
+  }
+
+  const review = (await getSnapshot(snapshotId))?.review ?? null;
+
+  if (!review) {
+    throw new QaNotFoundError("This check has no copy of the course you approved, so its videos cannot be listed.");
+  }
+
+  const parts = narratedVideoParts(review);
+
+  approvedParts.delete(snapshotId);
+
+  while (approvedParts.size >= MAX_APPROVED_PARTS) {
+    const oldest = approvedParts.keys().next();
+
+    if (oldest.done) {
+      break;
+    }
+
+    approvedParts.delete(oldest.value);
+  }
+
+  approvedParts.set(snapshotId, { parts, expiresAt: Date.now() + APPROVED_PARTS_TTL_MS });
+
+  return parts;
+}
+
+function isKyronActivityId(value: string): boolean {
+  const id = Number(value);
+
+  return /^\d{1,15}$/.test(value) && Number.isSafeInteger(id) && id > 0;
+}
+
 // The CPE or Stevens template's background page, served from the app's own
 // file (the one the app put in the course), once this check applied the template.
 export async function getFormatBackground(runId: string, user: CurrentUser): Promise<ReviewPicture> {
@@ -983,6 +1147,7 @@ export function toPublicRun(run: StoredQaRun): QaRun {
     lengths: run.lengths ?? null,
     videoFormat: run.videoFormat ?? null,
     videoRequests: run.videoRequests ?? 0,
+    renderOutcome: run.renderOutcome ?? null,
     stageSince: run.stageSince ?? run.updatedAt,
     busySince: run.busySince !== undefined ? run.busySince : run.pendingSteps.length > 0 ? run.updatedAt : null,
     currentStep: run.pendingSteps[0]?.kind ?? null,

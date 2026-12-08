@@ -12,6 +12,7 @@ import type {
   QaLesson,
   QaLessonSnapshot,
   QaPatchProposal,
+  QaRenderOutcome,
   QaRunTarget,
 } from "@/types/api";
 
@@ -959,6 +960,7 @@ async function videoRequestStep(
             videoPollState: current.videoPollState ?? null,
             media: null,
             mediaFilePath: null,
+            renderOutcome: null,
           },
           "warn",
           "A render request was interrupted earlier; checking Kyron's render status instead of requesting another.",
@@ -1025,6 +1027,7 @@ async function videoRequestStep(
           videoPollState: baseline,
           media: null,
           mediaFilePath: null,
+          renderOutcome: null,
         },
         "info",
         renders > 1 ? "Requested a re-render of the lesson video in Kyron." : "Requested video generation in Kyron.",
@@ -1075,10 +1078,14 @@ async function videoPollStep(
 
   if (result.status === "pending") {
     return attempt >= MAX_VIDEO_POLLS
-      ? mediaFailed(["Video generation did not finish in time.", result.detail].filter(Boolean).join(" "))
-      : pollAgain((current) =>
-          current.videoRenderSeen || result.inProgress === false ? current : { ...current, videoRenderSeen: true },
-        );
+      ? withRenderOutcome(mediaFailed(["Video generation did not finish in time.", result.detail].filter(Boolean).join(" ")), "unfinished")
+      : pollAgain((current) => {
+          // Rendering again after it was seen done (its captions could not be
+          // read): not done after all.
+          const seen = { ...current, renderOutcome: null };
+
+          return seen.videoRenderSeen || result.inProgress === false ? seen : { ...seen, videoRenderSeen: true };
+        });
   }
 
   if (!resultCounts) {
@@ -1086,10 +1093,14 @@ async function videoPollStep(
   }
 
   if (result.status === "failed") {
-    return mediaFailed(result.message);
+    return withRenderOutcome(mediaFailed(result.message), "failed", result.activityIds ?? []);
   }
 
   if (source.readRenderedNarration) {
+    // Kept before the captions are read: when reading them fails, the render
+    // is still done (unfinishedUnlessDone).
+    await updateRun(run.id, (current) => ({ ...current, renderOutcome: renderOutcome(current, "done") }));
+
     const transcript = (await source.readRenderedNarration(lesson)).slice(0, MAX_TRANSCRIPT_STORED);
 
     return {
@@ -1098,6 +1109,7 @@ async function videoPollStep(
         appendEvent(
           {
             ...current,
+            renderOutcome: renderOutcome(current, "done"),
             mediaFilePath: null,
             media: {
               fileName: "Kyron captions",
@@ -1123,6 +1135,7 @@ async function videoPollStep(
       appendEvent(
         {
           ...current,
+          renderOutcome: renderOutcome(current, "done"),
           mediaFilePath: filePath,
           media: {
             fileName: video.fileName,
@@ -1223,9 +1236,13 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
 
     // Refused before Kyron took the request (not connected, rendering off):
     // there is no render to wait for, so the marker goes too.
-    return step.kind === "video_request"
-      ? { ...stop, update: (current) => stop.update({ ...current, videoRequestStartedAt: null }) }
-      : stop;
+    if (step.kind === "video_request") {
+      return { ...stop, update: (current) => stop.update({ ...current, videoRequestStartedAt: null }) };
+    }
+
+    // The render was requested and its check stopped: once Kyron is
+    // connected again, the page shows what Kyron has.
+    return step.kind === "video_poll" ? withRenderOutcome(stop, unfinishedUnlessDone) : stop;
   }
 
   // Kyron may have accepted a render before the request failed, so it is not
@@ -1235,11 +1252,14 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
     const failed = mediaFailed(`The video request failed (${message}). It was not retried, so no second render is paid for; run QA again to try once more.`);
 
     // The marker is cleared too, so a later request is not taken for this one.
-    return {
-      ...failed,
-      update: (current) =>
-        failed.update({ ...current, videoRequests: (current.videoRequests ?? 0) + 1, videoRequestStartedAt: null }),
-    };
+    return withRenderOutcome(
+      {
+        ...failed,
+        update: (current) =>
+          failed.update({ ...current, videoRequests: (current.videoRequests ?? 0) + 1, videoRequestStartedAt: null }),
+      },
+      "not_sent",
+    );
   }
 
   // Nothing reached Kyron (the run, the budget, the sign-in or the lesson
@@ -1291,7 +1311,7 @@ function stepFailure(run: StoredQaRun, step: QaStep, error: unknown, courseShare
       };
     }
 
-    return mediaFailed(videoCheckFailed(message));
+    return withRenderOutcome(mediaFailed(videoCheckFailed(message)), unfinishedUnlessDone);
   }
 
   // Tried again after a pause, so a passing problem (a busy model or Kyron)
@@ -1624,6 +1644,56 @@ function narrationNotTested(snapshotId: string): StepResult {
 // An error's own text ("fetch failed") as a sentence that says what stopped.
 function videoCheckFailed(message: string): string {
   return `The video check could not finish: ${message.replace(/[.\s]+$/, "")}.`;
+}
+
+// How the run's latest render ended, for the course page (see QaRenderOutcome).
+function renderOutcome(
+  run: StoredQaRun,
+  status: QaRenderOutcome["status"],
+  failedActivityIds: string[] = [],
+): QaRenderOutcome {
+  // No step changes the course while a render runs, so the run's copy is the
+  // one the render was requested from.
+  return {
+    status,
+    render: run.videoRequests ?? 0,
+    at: new Date().toISOString(),
+    failedActivityIds,
+    snapshotId: run.snapshotId ?? null,
+  };
+}
+
+// A step's result that also records how the render ended, after its own
+// update. status may depend on the run (see unfinishedUnlessDone); a render
+// already recorded as done keeps that record.
+function withRenderOutcome(
+  result: StepResult,
+  status: QaRenderOutcome["status"] | ((run: StoredQaRun) => QaRenderOutcome["status"]),
+  failedActivityIds: string[] = [],
+): StepResult {
+  return {
+    ...result,
+    update: (current) => {
+      const updated = result.update(current);
+      const value = typeof status === "function" ? status(updated) : status;
+
+      return {
+        ...updated,
+        renderOutcome:
+          value === "done" && updated.renderOutcome?.status === "done"
+            ? updated.renderOutcome
+            : renderOutcome(updated, value, failedActivityIds),
+      };
+    },
+  };
+}
+
+// A render check that ended without a verdict: done when this render was
+// already seen done (only reading its captions failed), unfinished otherwise.
+function unfinishedUnlessDone(run: StoredQaRun): QaRenderOutcome["status"] {
+  const outcome = run.renderOutcome ?? null;
+
+  return outcome?.status === "done" && outcome.render === (run.videoRequests ?? 0) ? "done" : "unfinished";
 }
 
 function mediaFailed(message: string): StepResult {

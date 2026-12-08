@@ -26,14 +26,16 @@ import {
 import { ApprovalCard } from "@/features/template-review/components/approval-card";
 import { CourseReview } from "@/features/template-review/components/course-review";
 import { CourseStepBar } from "@/features/template-review/components/course-step-bar";
+import { RenderedVideos } from "@/features/template-review/components/rendered-videos";
 import { RerunButton } from "@/features/template-review/components/rerun-button";
 import { TemplateContent } from "@/features/template-review/components/template-content";
-import { useCourseReview } from "@/features/template-review/hooks/use-course-review";
+import { type CourseReviewState, useCourseReview } from "@/features/template-review/hooks/use-course-review";
+import { renderView, reviewPageTitle } from "@/features/template-review/render-view";
 import { anchorFromHash, reportTopics } from "@/features/template-review/report";
 import { courseSteps } from "@/features/template-review/steps";
 import { LENGTH_LEVEL_LABELS, levelForDuration, levelTargetsSummary } from "@/lib/length-targets";
 import { draftWorkLocation } from "@/lib/work-location";
-import type { DraftWorkspace, QaRunDetailResponse } from "@/types/api";
+import type { DraftWorkspace, KyronCourseReview, QaRunDetailResponse } from "@/types/api";
 
 const WAIT_FOR_RUN_MS = 15_000;
 // How often an open page looks for the check QA starts again by itself.
@@ -169,7 +171,7 @@ export function TemplateReviewPage({ workspaceId }: { workspaceId: string }) {
             Back to the plan
           </Link>
         }
-        title={`Check: ${workspace.name || "Untitled draft"}`}
+        title={reviewPageTitle(workspace.name, lesson ? renderView(lesson) : { kind: "course" })}
       />
       <CourseStepBar
         steps={courseSteps({ draftStatus: polling.state.draft?.status ?? null, lessonRun: lesson?.run ?? null, workspace })}
@@ -285,19 +287,52 @@ function ReviewBody({
   );
 }
 
-// The course of the approval's snapshot, fetched on its own. A check without
-// a full copy of the course (or one that cannot be loaded) shows the scenes
-// QA checked instead.
+// The course of the approval's snapshot, fetched on its own. Once Kyron's
+// render is over, its videos come first and the approved content is folded
+// away below them. A check without a full copy of the course (or one that
+// cannot be loaded) shows the scenes QA checked instead.
 function CourseContent({ detail }: { detail: QaRunDetailResponse }) {
   const { retry, state } = useCourseReview(detail.run.id, detail.run.renderApproval?.snapshotId ?? null);
   const review = state.status === "ready" ? state.review : null;
-  const changed = changedAfterApproval(detail) || (state.status === "ready" && state.changedAfterApproval);
+  const view = renderView(detail);
 
   useScrollToHash(state.status !== "loading");
 
   if (state.status === "loading") {
     return <Loading label="Loading the course…" />;
   }
+
+  const content = <ApprovedContent detail={detail} retry={retry} review={review} state={state} />;
+
+  // The videos are grouped by the approved course's topics, so a check
+  // without its copy keeps showing the content.
+  if (view.kind !== "videos" || !review) {
+    return content;
+  }
+
+  return (
+    <>
+      <RenderedVideos review={review} runId={detail.run.id} view={view} />
+      <details className="rounded-lg border border-border/80">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Content you approved</summary>
+        <div className="grid gap-4 border-t border-border/80 p-4">{content}</div>
+      </details>
+    </>
+  );
+}
+
+function ApprovedContent({
+  detail,
+  retry,
+  review,
+  state,
+}: {
+  detail: QaRunDetailResponse;
+  retry: () => void;
+  review: KyronCourseReview | null;
+  state: CourseReviewState;
+}) {
+  const changed = changedAfterApproval(detail) || (state.status === "ready" && state.changedAfterApproval);
 
   return (
     <>
@@ -339,22 +374,42 @@ function CourseContent({ detail }: { detail: QaRunDetailResponse }) {
 
 // Links from the QA record open an asset (#asset-…). The course loads after
 // the page, so the browser cannot scroll there itself: do it once it is shown.
+// An asset in the folded-away content (once the videos are shown) is unfolded
+// first, also for a link on this page ("Its content and scenes").
 function useScrollToHash(ready: boolean) {
   const scrolled = useRef(false);
 
   useEffect(() => {
-    if (!ready || scrolled.current) {
+    if (!ready) {
       return;
     }
 
-    scrolled.current = true;
-
-    const id = anchorFromHash(window.location.hash);
-
-    if (id) {
-      document.getElementById(id)?.scrollIntoView({ block: "start" });
+    if (!scrolled.current) {
+      scrolled.current = true;
+      showHashTarget();
     }
+
+    window.addEventListener("hashchange", showHashTarget);
+
+    return () => window.removeEventListener("hashchange", showHashTarget);
   }, [ready]);
+}
+
+function showHashTarget() {
+  const id = anchorFromHash(window.location.hash);
+  const target = id ? document.getElementById(id) : null;
+
+  if (!target) {
+    return;
+  }
+
+  const folded = target.closest("details");
+
+  if (folded && !folded.open) {
+    folded.open = true;
+  }
+
+  target.scrollIntoView({ block: "start" });
 }
 
 // The run ended without asking for an approval (for example Kyron was not

@@ -58,7 +58,8 @@ const AUTHORIZATION_SERVER_CACHE_MS = 60 * 60 * 1000;
 // What a read is for, so the log tells QA's reads apart from a person
 // looking: the admin content view, or the course's content and scenes (and
 // their pictures) opened on "Check content & scenes".
-export type ReadPurpose = "qa.read" | "admin.view" | "review.view";
+// review.video: a person playing the rendered videos of an approved course.
+export type ReadPurpose = "qa.read" | "admin.view" | "review.view" | "review.video";
 
 export function getKyronClientMetadataSetup(): KyronClientMetadataSetup {
   const env = getKyronMcpEnv();
@@ -378,6 +379,8 @@ function toolCallVerb(purpose: ReadPurpose | "qa.write"): string {
       return "Admin view read";
     case "review.view":
       return "Course review read";
+    case "review.video":
+      return "Course video read";
   }
 }
 

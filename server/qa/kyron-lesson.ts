@@ -887,10 +887,11 @@ async function uploadToKyron(
 
 // inProgress is false when the render only waits on videos that still show
 // an earlier render's error: that alone does not show this render running.
+// A failure names the activities whose video failed, when Kyron said which.
 type RenderResult =
   | { status: "pending"; inProgress: boolean; detail?: string }
   | { status: "done" }
-  | { status: "failed"; message: string };
+  | { status: "failed"; message: string; activityIds: number[] };
 
 // Kept between the checks of one render:
 // - staleFailures: activities whose video had already failed before this
@@ -983,6 +984,7 @@ export function decideRenderStatus(
     return result({
       status: "failed",
       message: named.length > 0 ? couldNotRender(named) : `Kyron reported: ${reported.map((problem) => problem.name).join("; ")}.`,
+      activityIds: named.map((activity) => activity.id),
     });
   }
 
@@ -990,7 +992,14 @@ export function decideRenderStatus(
     const staleWaits = memory.staleWaits + 1;
 
     return staleWaits >= (sawRendering ? STALE_WAITS_AFTER_RENDERING : STALE_WAITS_WITHOUT_RENDERING)
-      ? result({ status: "failed", message: `Kyron still shows an error for ${videoList(waiting)} after this render.` }, staleWaits)
+      ? result(
+          {
+            status: "failed",
+            message: `Kyron still shows an error for ${videoList(waiting)} after this render.`,
+            activityIds: waiting.map((activity) => activity.id),
+          },
+          staleWaits,
+        )
       : result(
           { status: "pending", inProgress: false, detail: `${videoList(waiting)} still showed the error from before this render.` },
           staleWaits,

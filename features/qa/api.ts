@@ -11,6 +11,7 @@ import type {
   QaFindingDecisionRequest,
   QaHumanCheckRequest,
   QaMetricsResponse,
+  QaRenderedVideosResponse,
   QaRubricListResponse,
   QaRunDetailResponse,
   QaRunListResponse,
@@ -60,6 +61,32 @@ export function getCourseReview(runId: string, signal?: AbortSignal) {
 // the link never reaches the page.
 export function scenePictureUrl(runId: string, activityId: string, sceneId: string): string {
   return `/api/qa/runs/${encodeURIComponent(runId)}/scene-picture?${new URLSearchParams({ activity: activityId, scene: sceneId })}`;
+}
+
+// The rendered videos of the run's approved course, once its render finished.
+export function getRenderedVideos(runId: string, signal?: AbortSignal) {
+  return getJson<QaRenderedVideosResponse>(`/api/qa/runs/${runId}/rendered-videos`, signal);
+}
+
+// A rendered video and its captions for <video> and <track>: the server
+// streams them from Kyron; the link never reaches the page. The render number
+// makes a re-render's videos new addresses, so the browser never plays (or
+// keeps) the earlier render's as them.
+export function renderedVideoUrl(runId: string, activityId: string, part: string, render: number): string {
+  return `/api/qa/runs/${encodeURIComponent(runId)}/rendered-videos/video?${new URLSearchParams({
+    activity: activityId,
+    part,
+    render: String(render),
+  })}`;
+}
+
+export function renderedCaptionsUrl(runId: string, activityId: string, part: string, render: number, language: string): string {
+  return `/api/qa/runs/${encodeURIComponent(runId)}/rendered-videos/captions?${new URLSearchParams({
+    activity: activityId,
+    part,
+    render: String(render),
+    lang: language,
+  })}`;
 }
 
 // The CPE or Stevens template's background page, from the app's own file.

@@ -320,6 +320,42 @@ never renders by itself once rendering is turned on: the page then offers
 like any approval, records a fresh approval and renders. A fix applied after a render makes the narration check stale, so the
 run cannot reach Verified until the video is checked again.
 
+### Rendered videos on the course page (since Dec 7, 2026)
+
+- **How a render ended** is kept on the run (`renderOutcome`): `done`,
+  `failed` (with the activities Kyron named), `unfinished` (it did not finish
+  within the checks, or its status could not be read) or `not_sent` (the
+  request failed). It is cleared when a render or re-render is requested. Runs
+  from before it count as rendered when their narration check did not fail.
+- **Step 5 shows the videos** once a render is over (`lib/rendered-videos.ts`
+  `finishedRender`): grouped by topic in course order, each with Kyron's state
+  (Rendered, Kyron could not render this video, Still rendering, Not
+  rendered), its length and captions. The page title becomes "Videos: …", the
+  approved content folds into "Content you approved" below, and links to an
+  asset (`#asset-…`) unfold it. While a re-render runs the videos are hidden:
+  they still carry the old narration. Not shown when the request failed.
+  The step bar says "Videos ready" only once QA is done with them.
+- **Playing:** Kyron's videos are MP4 files on Google Cloud Storage with
+  signed links that last an hour from each read (checked read-only on draft
+  14949). The links never leave the server. One route (one Vercel function,
+  so a warm instance plays from the list's reads) serves
+  `/api/qa/runs/[id]/rendered-videos`: the list of narrated videos (no links;
+  one `review.video` read per activity, kept a minute), `…/video` (at most
+  8 MB per range request: 206, HEAD, 416; the whole file for a download
+  without a Range header; https only; MP4 checked) and `…/captions` (WebVTT).
+  Video and caption addresses carry the render number, so a re-render's
+  videos never play as the earlier ones. A kept read serves playback for 20
+  minutes, and a list refresh replaces it only once the new read succeeded;
+  Kyron is read again for something a kept read lacks at most once a minute
+  per activity. Each player loads once it scrolls near (its own download
+  button is hidden: a download through the app could be cut off for a long
+  video); while a video still renders, the list is read again after 1, 2,
+  then every 5 minutes, never in a hidden tab. A warning shows when QA changed
+  the course after the shown render and no render followed (the render keeps
+  the course copy it was made from). Only the course owner,
+  team reviewers or the admin can play them, and only videos of the course
+  they approved.
+
 ## QA record
 
 QA's results live on the QA record (`/qa/runs/[id]`), not on the approval page.

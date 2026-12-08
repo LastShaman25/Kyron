@@ -21,6 +21,7 @@ import {
   writeNoticeFor,
 } from "@/features/template-review/approval-state";
 import { RerunButton } from "@/features/template-review/components/rerun-button";
+import { reRendering, renderView } from "@/features/template-review/render-view";
 import type { QaRunDetailResponse } from "@/types/api";
 
 // Step 4 → 5: the person who checked the course's content and scenes approves
@@ -167,7 +168,10 @@ function ApprovedState({
   const run = detail.run;
   const approval = run.renderApproval;
   const stopped = run.stage === "blocked" || run.stage === "error";
+  const videosShown = renderView(detail).kind === "videos";
 
+  // A stop comes before a checked narration: a re-render that stopped (or
+  // was never sent) leaves the first render's check in place.
   return (
     <div className="grid gap-2">
       <p className="flex items-center gap-2">
@@ -186,10 +190,29 @@ function ApprovedState({
         ) : (
           <InlineNotice>{renderingOffNotice(detail.videoBlockedBy)}</InlineNotice>
         )
-      ) : run.media?.status === "checked" ? (
-        <p className="text-muted-foreground">The video was rendered and its narration checked. {run.stageMessage}</p>
       ) : run.media?.status === "failed" || stopped ? (
         <RenderFailed detail={detail} onRerun={onRerun} />
+      ) : detail.pendingStepCount > 0 && reRendering(detail) ? (
+        // Before the "checked" branch: the first render's check stays until
+        // the re-render request is sent.
+        <div className="grid gap-1 text-muted-foreground" role="status">
+          <p>
+            QA fixed the narration, so Kyron is rendering the videos again. The earlier videos are hidden until it
+            finishes, since they still have the old narration.
+          </p>
+          <QaLiveStatus active nextCheckAt={nextCheckAt} run={run} />
+        </div>
+      ) : run.media?.status === "checked" ? (
+        <div className="grid gap-1 text-muted-foreground" role={detail.pendingStepCount > 0 ? "status" : undefined}>
+          <p>
+            {videosShown
+              ? "The videos are rendered. QA checked their narration against the script you approved."
+              : "The video was rendered and its narration checked."}{" "}
+            {detail.pendingStepCount > 0 ? "" : run.stageMessage}
+          </p>
+          {/* QA may still fix the narration and render once more. */}
+          {detail.pendingStepCount > 0 ? <QaLiveStatus active nextCheckAt={nextCheckAt} run={run} /> : null}
+        </div>
       ) : detail.pendingStepCount > 0 ? (
         <div className="text-muted-foreground" role="status">
           <QaLiveStatus active nextCheckAt={nextCheckAt} run={run} />

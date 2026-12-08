@@ -924,6 +924,9 @@ describe("generated-lesson QA", () => {
     expect(kyron.renders()).toBe(2);
     expect(finished.videoRequests).toBe(2);
     expect(finished.media).toMatchObject({ status: "checked", source: "kyron_mcp" });
+    expect(finished.renderOutcome).toMatchObject({ status: "done", render: 2, failedActivityIds: [] });
+    // Recorded with the copy of the course the re-render was made from.
+    expect(finished.renderOutcome?.snapshotId).toBe(finished.snapshotId);
     expect(finished.findings.find((finding) => finding.evaluator === "media")).toMatchObject({ status: "fixed" });
     // No human checks on a generated Kyron course: the narration check and
     // nothing left unfixed verify it.
@@ -1043,12 +1046,56 @@ describe("generated-lesson QA", () => {
     expect(kyron.attempts()).toBe(1);
     expect(finished.videoRequests).toBe(1);
     expect(finished.media).toMatchObject({ status: "failed" });
+    // Kyron may not have the request: the page keeps showing the content.
+    expect(finished.renderOutcome).toMatchObject({ status: "not_sent", render: 1 });
+  });
+
+  it("forgets the first render's result while the re-render runs, then records the re-render's", async () => {
+    mocks.transcripts = ["MISMATCH: the avatar skipped a sentence", "Training accuracy does not always improve unseen performance."];
+
+    const kyron = fakeKyronSource(fixedPacket(), { video: true });
+    const run = await startQaRun({
+      createdBy: "Tester",
+      lesson: await saveLesson("ws-1"),
+      snapshot: null,
+      source: "kyron_mcp",
+      target: "lesson",
+    });
+
+    await runToCompletion(run.id);
+    await approveRender(run.id, user);
+
+    const seen: Array<[string | null, string | null, number | null]> = [];
+
+    for (let step = 0; step < 60; step += 1) {
+      const current = await processNextStep(run.id);
+
+      if (!current) {
+        break;
+      }
+
+      seen.push([current.pendingSteps[0]?.kind ?? null, current.renderOutcome?.status ?? null, current.renderOutcome?.render ?? null]);
+
+      if (current.pendingSteps.length === 0) {
+        break;
+      }
+    }
+
+    // After the first render: done. Once the re-render is requested, no
+    // result until it is done too.
+    const firstDone = seen.findIndex((entry) => entry[0] === "media_check" && entry[1] === "done" && entry[2] === 1);
+
+    expect(firstDone).toBeGreaterThan(-1);
+    expect(seen.slice(firstDone).some(([kind, status]) => kind === "video_poll" && status === null)).toBe(true);
+    expect(seen.filter(([kind]) => kind === "video_poll").every(([, status]) => status === null)).toBe(true);
+    expect(seen.at(-1)).toEqual([null, "done", 2]);
+    expect(kyron.renders()).toBe(2);
   });
 
   it("records a failed render by name and does not check the captions of the rest", async () => {
     const failure = 'Kyron could not render the video for "Introduction".';
 
-    mocks.videoStatuses = [{ status: "pending" }, { status: "failed", message: failure }];
+    mocks.videoStatuses = [{ status: "pending" }, { status: "failed", message: failure, activityIds: ["504101"] }];
 
     const kyron = fakeKyronSource(fixedPacket(), { video: true });
     const run = await startQaRun({
@@ -1067,6 +1114,7 @@ describe("generated-lesson QA", () => {
     expect(kyron.renders()).toBe(1);
     expect(kyron.captionReads()).toBe(0);
     expect(finished.media).toMatchObject({ status: "failed", message: failure, fileName: "Kyron render" });
+    expect(finished.renderOutcome).toMatchObject({ status: "failed", render: 1, failedActivityIds: ["504101"] });
     expect(finished.stageMessage).toContain(failure);
     expect(finished.events.some((event) => event.level === "error" && event.message.includes(failure))).toBe(true);
   });
@@ -1092,6 +1140,7 @@ describe("generated-lesson QA", () => {
     expect(kyron.statusChecks()).toBe(3);
     expect(finished.media).toMatchObject({ status: "checked" });
     expect(finished.videoRequests).toBe(1);
+    expect(finished.renderOutcome).toMatchObject({ status: "done", render: 1 });
   });
 
   it("accepts a finished result after 10 checks when the render was never seen in progress", async () => {
@@ -2759,10 +2808,43 @@ describe("steps whose attempt never finished", () => {
 
     await stopAttempt(run.id);
 
-    expect((await processNextStep(run.id))?.media).toMatchObject({
+    const ended = await processNextStep(run.id);
+
+    expect(ended?.media).toMatchObject({
       status: "failed",
       message: expect.stringContaining("did not finish within 5 minutes"),
     });
+    // Whether Kyron finished is not known: the page shows what Kyron has.
+    expect(ended?.renderOutcome).toMatchObject({ status: "unfinished", render: 1 });
+    expect(kyron.renders()).toBe(1);
+  });
+
+  it("keeps a render Kyron finished as done when only its captions cannot be read", async () => {
+    const kyron = fakeKyronSource(fixedPacket(), {
+      video: true,
+      captionErrors: [new Error("Caption file refused (HTTP 403)."), new Error("Caption file refused (HTTP 403).")],
+    });
+    const run = await approvedRender(kyron);
+    const finished = await runToCompletion(run.id);
+
+    expect(kyron.captionReads()).toBe(2);
+    expect(finished.media).toMatchObject({ status: "failed", message: expect.stringContaining("HTTP 403") });
+    // The videos are shown: Kyron rendered them; only QA's narration check failed.
+    expect(finished.renderOutcome).toMatchObject({ status: "done", render: 1 });
+  });
+
+  it("records an unfinished render when the Kyron sign-in stops its check, so its videos show once Kyron is back", async () => {
+    mocks.videoStatuses = [
+      { status: "pending" },
+      new KyronMcpError("KYRON_MCP_NOT_CONNECTED", "The Kyron sign-in expired. Connect Kyron again."),
+    ];
+
+    const kyron = fakeKyronSource(fixedPacket(), { video: true });
+    const run = await approvedRender(kyron);
+    const finished = await runToCompletion(run.id);
+
+    expect(finished.stage).toBe("blocked");
+    expect(finished.renderOutcome).toMatchObject({ status: "unfinished", render: 1 });
     expect(kyron.renders()).toBe(1);
   });
 
@@ -3382,11 +3464,14 @@ function fakeKyronSource(
   initial: LessonPacket,
   {
     baseline = null,
+    captionErrors = [],
     failRender = false,
     video = false,
     writeErrors = [],
   }: {
     baseline?: VideoPollState | null;
+    // What each caption read throws, in order; later reads succeed.
+    captionErrors?: Error[];
     failRender?: boolean;
     video?: boolean;
     // What each write throws, in order (null writes normally); later writes
@@ -3396,6 +3481,7 @@ function fakeKyronSource(
 ) {
   let current = structuredClone(initial);
   const refusals = [...writeErrors];
+  const captionFailures = [...captionErrors];
   let renders = 0;
   let attempts = 0;
   // Status checks since the last render request, the state each was given,
@@ -3484,6 +3570,12 @@ function fakeKyronSource(
     downloadVideo: unused,
     readRenderedNarration: async () => {
       captionReads += 1;
+
+      const failure = captionFailures.shift();
+
+      if (failure) {
+        throw failure;
+      }
 
       return mocks.transcripts[renders - 1] ?? "";
     },

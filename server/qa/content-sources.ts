@@ -34,13 +34,14 @@ import { renderBlockers } from "./scene-layouts";
 import type { LessonPacket, VideoPollState } from "./types";
 import { loadWorkspaceReferences } from "./workspace-references";
 
-// A failed render says which videos failed and, when Kyron gives one, why.
-// A pending one may say what it waits on, and whether anything shows the
-// render running (inProgress: false when it only waits on old errors).
+// A failed render says which videos failed and, when Kyron gives one, why
+// (activityIds: the activities whose video failed, when known). A pending one
+// may say what it waits on, and whether anything shows the render running
+// (inProgress: false when it only waits on old errors).
 export type VideoJobStatus = (
   | { status: "pending"; detail?: string; inProgress?: boolean }
   | { status: "done" }
-  | { status: "failed"; message: string }
+  | { status: "failed"; message: string; activityIds?: string[] }
 ) & { pollState?: VideoPollState };
 
 export type { VideoPollState };
@@ -309,6 +310,7 @@ function kyronSource({
         ? {
             status: "failed",
             message: options?.resultCounts === false ? result.status.message : await withKyronReason(draftId, result.status.message),
+            activityIds: result.status.activityIds.map(String),
             ...next,
           }
         : { ...result.status, ...next };

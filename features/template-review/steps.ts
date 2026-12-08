@@ -1,4 +1,5 @@
 import { ACTIVE_STAGES } from "@/features/qa/labels";
+import { finishedRender } from "@/lib/rendered-videos";
 import {
   draftWorkLocation,
   qaRunLocation,
@@ -10,9 +11,10 @@ import type { DraftStatus, DraftWorkspace, QaRun } from "@/types/api";
 export type CourseStepState = "done" | "current" | "upcoming" | "attention";
 
 // What the steps read from the lesson check. The source and current step say
-// where QA is working; pages that don't have them still get the steps.
+// where QA is working, and with the render's result whether the videos are
+// shown; pages that don't have them still get the steps.
 export type StepLessonRun = Pick<QaRun, "stage" | "renderApproval" | "media"> &
-  Partial<Pick<QaRun, "source" | "currentStep">>;
+  Partial<Pick<QaRun, "source" | "target" | "currentStep" | "renderOutcome" | "videoRequests">>;
 
 export type CourseStep = {
   key: "prompt" | "plan" | "build" | "check" | "video";
@@ -59,6 +61,23 @@ export function courseSteps({
   const approved = approval?.status === "approved";
   const qaStopped = lessonRun?.stage === "blocked" || lessonRun?.stage === "error";
   const renderFailed = lessonRun?.media?.status === "failed" || (approved && qaStopped);
+  const outcome = lessonRun?.renderOutcome ?? null;
+  // Done only once QA is done too: after the narration check it may fix the
+  // script and render once more.
+  const videosReady =
+    lessonRun?.media?.status === "checked" && !renderFailed && !ACTIVE_STAGES.has(lessonRun.stage);
+  const rendered =
+    lessonRun?.source !== undefined &&
+    lessonRun.target !== undefined &&
+    finishedRender({
+      source: lessonRun.source,
+      target: lessonRun.target,
+      renderApproval: lessonRun.renderApproval,
+      renderOutcome: outcome,
+      media: lessonRun.media,
+      videoRequests: lessonRun.videoRequests,
+      currentStep: lessonRun.currentStep,
+    }) !== null;
   const build = buildStep({ approval, draftStatus, generated, lessonRun, qaStopped, submitted });
   const promptState: CourseStepState = prompted || submitted ? "done" : "current";
   const planState: CourseStepState = submitted ? "done" : prompted ? "current" : "upcoming";
@@ -67,7 +86,7 @@ export function courseSteps({
     ? "upcoming"
     : approval?.renderingOff || renderFailed
       ? "attention"
-      : lessonRun?.media?.status === "checked"
+      : videosReady
         ? "done"
         : "current";
 
@@ -129,13 +148,31 @@ export function courseSteps({
           ? // Rendering may be on by now; such a course renders only when a person asks.
             "Approved while rendering was off"
           : renderFailed
-            ? "The render did not finish"
-            : lessonRun?.media?.status === "checked"
-              ? "Rendered and checked"
-              : "Rendering in Kyron",
+            ? renderFailedDetail(outcome?.status ?? null, lessonRun?.media?.status === "failed")
+            : videosReady
+              ? "Videos ready"
+              : rendered
+                ? "Rendered; QA is checking the narration"
+                : "Rendering in Kyron",
       href: review,
     },
   ];
+}
+
+// checkFailed: the narration check could not finish.
+function renderFailedDetail(status: NonNullable<QaRun["renderOutcome"]>["status"] | null, checkFailed: boolean): string {
+  switch (status) {
+    case "failed":
+      return "Kyron could not render every video";
+    case "not_sent":
+      return "The render request failed";
+    // The render finished; then its captions could not be read, or QA
+    // stopped (for example before a re-render).
+    case "done":
+      return checkFailed ? "Rendered; QA could not check the narration" : "QA stopped after the render";
+    default:
+      return "The render did not finish";
+  }
 }
 
 // While step 3 is current: Kyron while it builds, then Course Studio while QA

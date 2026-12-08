@@ -437,6 +437,7 @@ describe("reading Kyron's render status", () => {
     expect(await renderStatus()).toEqual({
       status: "failed",
       message: 'Kyron could not render the video for "Introduction".',
+      activityIds: [504101],
     });
   });
 
@@ -451,6 +452,7 @@ describe("reading Kyron's render status", () => {
       status: "failed",
       message:
         'Kyron could not render the video for "Introduction". Kyron says: "Could not start avatar video generation for scene 611410".',
+      activityIds: ["504101"],
       pollState: { staleFailures: [], sawRendering: false, staleWaits: 0, checksSinceFull: 0, renderingIds: [] },
     });
   });
@@ -500,6 +502,7 @@ describe("reading Kyron's render status", () => {
       expect(await renderStatus([504101])).toEqual({
         status: "failed",
         message: 'Kyron could not render the videos for "Introduction" and "Linearity in PDEs".',
+        activityIds: [504101, 504105],
       });
     });
 
@@ -535,6 +538,7 @@ describe("reading Kyron's render status", () => {
       expect((await readKyronRenderStatus(14826, first.memory)).status).toEqual({
         status: "failed",
         message: 'Kyron could not render the video for "Introduction".',
+        activityIds: [504101],
       });
     });
 
@@ -593,6 +597,7 @@ describe("reading Kyron's render status", () => {
     expect(await renderStatus()).toEqual({
       status: "failed",
       message: 'Kyron could not render the video for "Linearity in PDEs".',
+      activityIds: [504105],
     });
   });
 
@@ -620,6 +625,7 @@ describe("reading Kyron's render status", () => {
     expect(await renderStatus()).toEqual({
       status: "failed",
       message: 'Kyron could not render the videos for "Introduction", "Linearity in PDEs" and "Why is the equation u_t = a(x)u_{xx} + b(x)u still linear,…".',
+      activityIds: [504101, 504105, 504106],
     });
   });
 
@@ -703,7 +709,11 @@ describe("reading Kyron's render status", () => {
       const failed = await readKyronRenderStatus(14826, light(memory()));
 
       expect(mocks.activityReads).toEqual(everyActivity);
-      expect(failed.status).toEqual({ status: "failed", message: 'Kyron could not render the video for "Linearity in PDEs".' });
+      expect(failed.status).toEqual({
+        status: "failed",
+        message: 'Kyron could not render the video for "Linearity in PDEs".',
+        activityIds: [504105],
+      });
       expect(failed.memory.checksSinceFull).toBe(0);
 
       // A part still rendering behind an "ok" list status keeps it pending,
@@ -733,6 +743,7 @@ describe("reading Kyron's render status", () => {
       expect((await readKyronRenderStatus(14826, light(memory()))).status).toEqual({
         status: "failed",
         message: 'Kyron could not render the videos for "Introduction" and "Why is the equation u_t = a(x)u_{xx} + b(x)u still linear,…".',
+        activityIds: [504101, 504106],
       });
       expect(mocks.activityReads).toEqual(everyActivity);
     });
@@ -741,7 +752,7 @@ describe("reading Kyron's render status", () => {
       afterFirstRender();
 
       expect(await readKyronRenderStatus(14826, light(memory([504101], false, 39)))).toEqual({
-        status: { status: "failed", message: 'Kyron still shows an error for "Introduction" after this render.' },
+        status: { status: "failed", message: 'Kyron still shows an error for "Introduction" after this render.', activityIds: [504101] },
         memory: { staleFailures: [504101], sawRendering: false, staleWaits: 40, checksSinceFull: 0, renderingIds: [] },
       });
       expect(mocks.activityReads).toEqual(everyActivity);
@@ -771,6 +782,7 @@ describe("reading Kyron's render status", () => {
       expect(await source.getVideoStatus(lesson, "", pollState, { resultCounts: false })).toEqual({
         status: "failed",
         message: 'Kyron could not render the video for "Linearity in PDEs".',
+        activityIds: ["504105"],
         pollState: { ...pollState, checksSinceFull: 1 },
       });
       expect(mocks.restReads).toBe(0);
