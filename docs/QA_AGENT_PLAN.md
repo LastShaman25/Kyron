@@ -348,13 +348,35 @@ run cannot reach Verified until the video is checked again.
   minutes, and a list refresh replaces it only once the new read succeeded;
   Kyron is read again for something a kept read lacks at most once a minute
   per activity. Each player loads once it scrolls near (its own download
-  button is hidden: a download through the app could be cut off for a long
-  video); while a video still renders, the list is read again after 1, 2,
+  button is hidden: one long request could be cut off for a long video;
+  "Download all videos" downloads in short pieces); while a video still
+  renders, the list is read again after 1, 2,
   then every 5 minutes, never in a hidden tab. A warning shows when QA changed
   the course after the shown render and no render followed (the render keeps
   the course copy it was made from). Only the course owner,
   team reviewers or the admin can play them, and only videos of the course
   they approved.
+- **Where they live:** only in Kyron's storage. Course Studio keeps no copy
+  (no Blob, no database rows); it streams them on request.
+- **Download all videos** (since Dec 9, 2026;
+  `features/template-review/video-download.ts`): one ZIP of the rendered
+  videos, built in the browser and saved once every video is in. Each video
+  comes through `…/video` in Range pieces of at most 8 MB (so no request
+  runs near the function's time limit), one video at a time (so Kyron is
+  read no faster than when the page plays them); a piece that fails is tried
+  twice more. The ZIP (stored, no compression; UTF-8 names) has one folder
+  per topic (`1. Topic`), numbered files in course order
+  (`01 Video - Name.mp4`, a long name cut but never the part label) and each
+  video's captions beside it (`….en.vtt`). Names are kept valid and short
+  for Windows and macOS. Videos that are not rendered are left out and
+  counted next to the button; captions that cannot be downloaded are left
+  out and named. Progress, a ticking clock and Cancel show while it runs;
+  the page asks before it is closed or reloaded and before one of the app's
+  own links leaves it; nothing is saved when it stops (also when QA hides
+  the videos for a re-render). The app's own "retryable: false" errors are
+  not tried again. The whole
+  ZIP is held in the browser's memory until saved (fine up to several
+  hundred MB; Kyron's videos are about 8 MB per minute).
 
 ## QA record
 

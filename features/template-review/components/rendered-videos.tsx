@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { renderedCaptionsUrl, renderedVideoUrl } from "@/features/qa/api";
+import { DownloadVideos } from "@/features/template-review/components/download-videos";
 import { pictureAttemptUrl } from "@/features/template-review/course-review-model";
 import { useRenderedVideos } from "@/features/template-review/hooks/use-rendered-videos";
 import {
@@ -21,12 +22,14 @@ import {
   videoTopics,
 } from "@/features/template-review/render-view";
 import { assetAnchor } from "@/features/template-review/report";
+import { courseName, videoZipPlan } from "@/features/template-review/video-download";
 import type { KyronCourseReview } from "@/types/api";
 
 // Step 5 once Kyron's render is over: the course's rendered videos by topic,
 // in course order, each with its state in Kyron. The videos stream through
 // the app's own routes (Kyron's links stay on the server), and each player
 // loads only once it scrolls near, so a long course does not load every video.
+// "Download all videos" saves the rendered ones, with captions, as one ZIP.
 export function RenderedVideos({
   review,
   runId,
@@ -39,6 +42,7 @@ export function RenderedVideos({
   const { retry, state } = useRenderedVideos(runId, `${view.render.render}:${view.render.status}`);
   const notice = renderNotice(view);
   const topics = state.status === "ready" ? videoTopics(review, state.videos) : [];
+  const zipPlan = videoZipPlan(courseName(review), topics);
 
   return (
     <section aria-labelledby="rendered-videos-heading" className="grid gap-4">
@@ -49,6 +53,15 @@ export function RenderedVideos({
         {state.status === "ready" ? <span className="text-sm text-muted-foreground">{videosSummary(state.videos)}</span> : null}
       </div>
       {notice ? <InlineNotice tone={notice.tone}>{notice.text}</InlineNotice> : null}
+      {zipPlan.videos.length > 0 ? (
+        <DownloadVideos
+          checkingNarration={view.checkingNarration}
+          key={view.render.render}
+          plan={zipPlan}
+          render={view.render.render}
+          runId={runId}
+        />
+      ) : null}
       {state.status === "loading" ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
           <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
@@ -183,8 +196,9 @@ function VideoPlayer({ captions, label, src }: { captions: Caption[]; label: str
           aria-label={label}
           className="size-full bg-black"
           controls
-          // The page is for checking the videos; a download through the app
-          // could be cut off for a long video (they are in Kyron).
+          // The player's own download is one long request, which the app's
+          // time limit could cut off for a long video; "Download all videos"
+          // downloads in short pieces instead.
           controlsList="nodownload"
           // A new address on "Try again", so the browser asks the server again.
           key={attempt}
